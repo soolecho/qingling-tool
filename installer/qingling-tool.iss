@@ -16,7 +16,7 @@
 ; ============================================================================
 
 #define MyAppName "自动推送"
-#define MyAppVersion "1.0.4"
+#define MyAppVersion "1.0.5"
 #define MyAppPublisher "综调支撑"
 #define MyAppExeName "自动推送.exe"
 #define MyAppId "{{9E4A7C31-5B2D-4F86-9C3A-7D1E8B25A604}"

@@ -3452,6 +3452,10 @@ def run_pipeline(cfg, log=print, progress=None):
                         "blank_mode": item.get("blank_mode") or "dash",
                         "full_replace": bool(
                             item.get("full_replace", True)),
+                        # 跨数据段接龙：一定要带下去，否则 write_template 里的
+                        # merge_append_items 看不到标记，同 sheet 的几段会各写一遍，
+                        # 最后一段把前面的整块盖掉（实测：5 段 FTTR 只剩 106 行）
+                        "append": stages_mod._truthy(item.get("append"), False),
                         "overwrite_template": bool(
                             item.get("overwrite_template", False)),
                     })
@@ -3574,6 +3578,20 @@ def run_pipeline(cfg, log=print, progress=None):
         try:
             if template_cfg.get("freeze_values", True):
                 import send_book
+                # 先补缓存值：XML 引擎只写公式不写值，直接去公式就整列变空白
+                # （以前 send_book.freeze 会因此拒绝固化，日志让用户自己用
+                #   Excel 另存一次，等于这个开关白设）。这里补一道重算再固化。
+                try:
+                    import xlsx_recalc
+                    miss = xlsx_recalc.count_formula_no_cache(output_path)
+                    if miss:
+                        log(f"固化前先重算：{miss} 个公式还没有结果…")
+                        ok_rc, why_rc, _w = xlsx_recalc.prepare_cached(
+                            output_path, log=log)
+                        if not ok_rc:
+                            log(f"（重算没成功，固化会跳过：{why_rc}）")
+                except Exception as e:
+                    log(f"（固化前的重算出错，继续尝试固化：{e}）")
                 ok_fz, why_fz = send_book.freeze(output_path, log=log)
                 log(f"成品表已固化成值：{why_fz}" if ok_fz
                     else f"（没固化，公式照原样留着：{why_fz}）")
