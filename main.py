@@ -2823,7 +2823,10 @@ class MainWindow(QMainWindow):
             for line in task_store.format_diff(changes):
                 self._log(line)
         md = self.cfg.get("mingdao") or {}
-        if not str(md.get("worksheet_id") or "").strip():
+        # 明道云整块没启用时别再唠叨「还没选目标工作表」——每次保存都刷一条
+        # 红字，用户会以为哪里配错了（这个任务压根不传明道云）。
+        if bool(md.get("push_enabled")) and \
+                not str(md.get("worksheet_id") or "").strip():
             self._log("提醒：这个任务还没选「目标工作表」。点「加载工作表」"
                       "选一张再保存，否则上传明道云 / 回拉比对运行时会报"
                       "「未选择目标工作表」。")
