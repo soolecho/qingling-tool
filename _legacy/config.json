@@ -1,0 +1,110 @@
+{
+  "zip": {
+    "mode": "folder",
+    "dir": "",
+    "pattern": "*.zip",
+    "name_contains": "",
+    "min_age_sec": 10,
+    "skip_same": true,
+    "path": "",
+    "password": "",
+    "out_dir": ""
+  },
+  "filter": {
+    "enabled": false,
+    "date_column": "归档时间",
+    "start_date": "",
+    "end_date": "",
+    "county_column": "区县",
+    "counties": "",
+    "status_column": "",
+    "statuses": ""
+  },
+  "template": {
+    "path": "",
+    "output_dir": "output",
+    "image_dir": "export_pics",
+    "sheets": [
+      {
+        "sheet": "当日应装工单",
+        "start_col": "A",
+        "columns": [],
+        "formula_cols": [],
+        "formula_template_row": null,
+        "text_cols": [],
+        "full_replace": true,
+        "overwrite_template": false
+      }
+    ]
+  },
+  "column_map": {},
+  "images": [
+    {
+      "checked": true,
+      "name": "通报.png",
+      "sheet": "通报",
+      "range": "A1:AJ17"
+    },
+    {
+      "checked": false,
+      "name": "社服站.png",
+      "sheet": "社服站",
+      "range": "A1:K17"
+    },
+    {
+      "checked": false,
+      "name": "装维.png",
+      "sheet": "装维",
+      "range": "A1:M22"
+    }
+  ],
+  "wecom": {
+    "key": "",
+    "send_text": true,
+    "send_images": true,
+    "send_file": true,
+    "push_text": "装机清零通报-{date}"
+  },
+  "mingdao": {
+    "base_url": "http://mingdao.example.com:8880/nocode/api",
+    "app_key": "",
+    "secret_key": "",
+    "sign_algo": "sha256",
+    "sign_order": [
+      "secret_key",
+      "app_key",
+      "timestamp"
+    ],
+    "sign_use_timestamp": true,
+    "config_path": "mingdao_config.json",
+    "worksheet_id": "",
+    "view_id": "",
+    "option_value_type": 1,
+    "key_control_id": "",
+    "field_map": {
+      "日期": "c_date",
+      "工单量": "c_num"
+    },
+    "summary_cells": {
+      "日期": "通报!A1",
+      "工单量": "通报!B2"
+    },
+    "mode": "summary",
+    "detail": {
+      "sheet": "",
+      "start_row": 2,
+      "col_map": {
+        "工单编号": "c_no"
+      }
+    },
+    "prefilter": {
+      "enabled": false,
+      "worksheet_id": "",
+      "remote_control_id": "",
+      "manual_control_id": "",
+      "extra_fields": true,
+      "match_field": "",
+      "on_error": "keep_all"
+    }
+  }
+}

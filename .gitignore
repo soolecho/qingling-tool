@@ -1,0 +1,63 @@
+# ============================================================
+#  自动推送 (qingling-tool) — 仓库只放源码，产物和运行态都不进
+# ============================================================
+
+# ---------- 运行态 / 密钥（绝对不要提交）----------
+# tasks\*.task.json 里有站点账号密码、手机号、企微 webhook、明道云 API key
+tasks/
+*.task.json
+!task.example.json
+site_sessions.json
+schedule.json
+app_settings.json
+mingdao_config.json
+!mingdao_config.example.json
+_last_task.txt
+.zip_state.json
+环境自检.txt
+
+# ---------- 构建产物 ----------
+dist/
+dist_*/
+dist_newbuild_partial*
+exe/
+installer/output/
+*.exe
+nuitka-crash-report.xml
+
+# ---------- 日志（本地排障用，几十个，不进仓库）----------
+*.log
+build_log_*.txt
+installer_log_*.txt
+tb_out.log
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# ---------- 本地临时 / 备份 / 实验物 ----------
+tmp_*.xlsx
+export_pics/
+_shots/
+*.bak
+build.bat.bak*
+_build.bat.bak
+_runtime*/
+_probe/
+*.zip
+
+# ---------- 编辑器 / 系统 ----------
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# ---------- 误入的备份 / 工具私有数据 ----------
+.workbuddy/
+*.bak_*
+_samples/none
+*.orig
+*.rej

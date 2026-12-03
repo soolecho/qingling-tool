@@ -1,0 +1,19 @@
+{
+  "base_url": "http://your-mingdao-host:8880/nocode/api/v1/open",
+  "api_style": "v1",
+  "app_key": "你的 app_key（问平台管理员）",
+  "secret_key": "在这里填签名密钥（问平台管理员或看API文档签名字节）",
+  "timeout": 30,
+  "retries": 2,
+  "sign_algo": "sha256",
+  "sign_order": ["secret_key", "app_key", "timestamp"],
+  "sign_use_timestamp": true,
+  "endpoints": {
+    "app_info": "app/get",
+    "worksheet_info": "worksheet/get",
+    "get_rows": "worksheet/get-rows",
+    "add_row": "worksheet/add-row",
+    "update_row": "worksheet/update-row",
+    "delete_row": "worksheet/delete-row"
+  }
+}

@@ -1,0 +1,17 @@
+# .bat / .cmd / .iss 里有中文（GBK / UTF-8-BOM），而且必须是 CRLF，
+# 所以标成 -text：git 不碰换行、也不做编码推断，检出后字节与本地完全一致。
+* text=auto
+*.bat -text
+*.cmd -text
+*.iss -text
+*.isl -text
+
+*.py text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+
+*.png binary
+*.ico binary
+*.xlsx binary
+*.zip binary

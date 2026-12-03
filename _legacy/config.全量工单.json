@@ -1,0 +1,73 @@
+{
+  "zip": {
+    "mode": "folder",
+    "dir": "C:\\Users\\Administrator\\Desktop\\15-zhuangJiQingLingTongBao\\download",
+    "pattern": "*.zip",
+    "name_contains": "",
+    "min_age_sec": 10,
+    "skip_same": true,
+    "path": "",
+    "password": "",
+    "out_dir": ""
+  },
+  "filter": {
+    "enabled": false,
+    "date_column": "",
+    "start_date": "",
+    "end_date": "",
+    "county_column": "",
+    "counties": "",
+    "status_column": "",
+    "statuses": ""
+  },
+  "type_convert": {
+    "date_cols": [
+      "业务受理时间", "派单时间", "进入待调度池时间", "客户期望安装时间",
+      "首次操作时间", "首约安装时间", "客户期望安装时间在线公司",
+      "改约操作时间", "装维预约上门时间"
+    ],
+    "number_cols": [
+      "智能组网业务", "宽带账号", "客户联系人电话", "收费总额",
+      "派单人联系电话", "小区对应资管唯一ID", "关联设备端口名称", "带宽",
+      "工单办理方式"
+    ]
+  },
+  "column_map": {},
+  "template": {
+    "path": "C:\\Users\\Administrator\\Desktop\\15-zhuangJiQingLingTongBao\\download\\在途装机工单超时占比、延伸服务清理1025(3).xlsx",
+    "output_dir": "C:\\Users\\Administrator\\Desktop\\15-zhuangJiQingLingTongBao\\download",
+    "output_name": "在途装机工单超时占比、延伸服务清理1025(3)-已更新",
+    "image_dir": "export_pics",
+    "engine": "auto",
+    "sheets": [
+      {
+        "sheet": "全量工单",
+        "start_col": "M",
+        "columns": [],
+        "header_row": 1,
+        "write_header": true,
+        "formula_cols": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"],
+        "formula_template_row": null,
+        "text_cols": [],
+        "full_replace": true,
+        "overwrite_template": false
+      }
+    ]
+  },
+  "images": [],
+  "cleanup_after_run": true,
+  "wecom": {
+    "key": "",
+    "send_text": true,
+    "send_images": true,
+    "send_file": true,
+    "push_text": "装机清零通报-{date}"
+  },
+  "mingdao": {
+    "config_path": "mingdao_config.json",
+    "worksheet_id": "",
+    "key_control_id": "",
+    "field_map": {},
+    "summary_cells": {}
+  }
+}

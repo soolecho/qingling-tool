@@ -1,0 +1,99 @@
+name: build-installer
+
+# 手动触发（Actions 页面上的 Run workflow），也可以打 v* 标签自动出包。
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: 备注（只写进构建摘要）
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    # windows-latest = 4 vCPU / 16 GB，干净机器，跑完销毁
+    runs-on: windows-latest
+    timeout-minutes: 150
+    # 要把安装包挂到 Release 附件，需要写权限
+    permissions:
+      contents: write
+
+    env:
+      # CI 是全新机器、缓存为空，ccache 一点命中都给不了，反而多一层进程链
+      # （本地那个 ccache 抢锁死锁也就不用在这儿复现了）。build.bat 认这个开关。
+      NUITKA_NO_CCACHE: "1"
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-build.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-build.txt
+          python -c "import PyQt6, openpyxl, win32com, xlwings, nuitka; print('deps ok')"
+
+      - name: Build with Nuitka (MinGW, same toolchain as local)
+        # build.bat 自己做 cd /d %~dp0、编译、拷 xlwings、把 exe 改成中文名
+        run: cmd /c build.bat
+
+      - name: Environment self-check
+        # 这台机器没有 WPS/Excel，托盘/单实例探测也可能不通过 -> 只当诊断信息，不失败
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "dist\main.dist\*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "no exe produced" }
+          "exe: $($exe.Name)  $([math]::Round($exe.Length/1MB,1)) MB"
+          $exe.VersionInfo | Format-List FileVersion, ProductVersion
+          # GUI 子系统 exe 用 & 调用时 PowerShell 不会等，$LASTEXITCODE 会是空、报告文件也还没写完。
+          # 必须 Start-Process -Wait 才能拿到真实退出码。
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList '--check-env' -NoNewWindow -Wait -PassThru
+          Get-ChildItem "dist\main.dist\*.txt" -ErrorAction SilentlyContinue |
+            ForEach-Object { "--- $($_.Name) ---"; Get-Content $_.FullName }
+          "check-env exit code: $($p.ExitCode)"
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC not found at $iscc" }
+          & $iscc "installer\qingling-tool.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          Get-ChildItem "installer\output\*.exe" | ForEach-Object {
+            "$($_.Name)  $([math]::Round($_.Length/1MB,1)) MB"
+          }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: auto-push-setup
+          if-no-files-found: error
+          path: |
+            installer/output/*.exe
+            dist/main.dist/*.txt
+
+      # artifact 走带鉴权的 api.github.com，国内镜像站帮不上忙；挂成 Release 附件就能用
+      # https://<镜像前缀>/https://github.com/soolecho/qingling-tool/releases/download/<tag>/<文件名>
+      # 直接下载。
+      - name: Attach installer to Release (供国内镜像加速)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "ci-${{ github.run_number }}"
+          $files = (Get-ChildItem "installer\output\*.exe").FullName
+          if (-not $files) { throw "no installer to attach" }
+          gh release create $tag $files --title "CI build $tag" --notes "自动构建，commit ${{ github.sha }}" --prerelease --latest=false
+          "release: https://github.com/soolecho/qingling-tool/releases/tag/$tag"

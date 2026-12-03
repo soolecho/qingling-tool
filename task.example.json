@@ -1,0 +1,119 @@
+{
+  "_meta": {
+    "task_name": "示例任务",
+    "version": 2,
+    "created_at": "2026-10-26 18:16:29",
+    "updated_at": "2026-10-26 18:16:29"
+  },
+  "schedule": {
+    "enabled": true,
+    "time": "08:30",
+    "push": true,
+    "max_runtime_sec": 1800,
+    "last_run": "",
+    "last_status": "",
+    "last_error": ""
+  },
+  "zip": {
+    "mode": "folder",
+    "dir": "D:/网页下载目录",
+    "pattern": "*.zip",
+    "name_contains": "",
+    "min_age_sec": 10,
+    "skip_same": true,
+    "path": "",
+    "password": "压缩包密码",
+    "out_dir": ""
+  },
+  "filter": {
+    "enabled": false,
+    "date_column": "归档时间",
+    "start_date": "",
+    "end_date": "",
+    "county_column": "区县",
+    "counties": "",
+    "status_column": "",
+    "statuses": ""
+  },
+  "template": {
+    "path": "D:/通报模板.xlsx",
+    "output_dir": "output",
+    "image_dir": "export_pics",
+    "sheets": [
+      {
+        "sheet": "当日应装工单",
+        "start_col": "A",
+        "columns": [],
+        "formula_cols": [],
+        "formula_template_row": null,
+        "text_cols": [],
+        "full_replace": true,
+        "overwrite_template": false
+      }
+    ]
+  },
+  "column_map": {},
+  "images": [
+    {
+      "name": "通报.png",
+      "sheet": "通报",
+      "range": "A1:AJ17",
+      "checked": true
+    },
+    {
+      "name": "社服站.png",
+      "sheet": "社服站",
+      "range": "A1:K17",
+      "checked": false
+    },
+    {
+      "name": "装维.png",
+      "sheet": "装维",
+      "range": "A1:M22",
+      "checked": false
+    }
+  ],
+  "wecom": {
+    "key": "企业微信机器人key",
+    "send_text": true,
+    "send_images": true,
+    "send_file": true,
+    "push_text": "装机清零通报-{date}"
+  },
+  "mingdao": {
+    "base_url": "http://mingdao.example.com:8880/nocode/api",
+    "app_key": "AppKey",
+    "secret_key": "SecretKey",
+    "sign_algo": "sha256",
+    "sign_order": [
+      "secret_key",
+      "app_key",
+      "timestamp"
+    ],
+    "sign_use_timestamp": true,
+    "config_path": "mingdao_config.json",
+    "worksheet_id": "工作表ID",
+    "view_id": "",
+    "option_value_type": 1,
+    "key_control_id": "",
+    "field_map": {},
+    "summary_cells": {
+      "日期": "通报!A1"
+    },
+    "mode": "summary",
+    "detail": {
+      "sheet": "",
+      "start_row": 2,
+      "col_map": {}
+    },
+    "prefilter": {
+      "enabled": false,
+      "worksheet_id": "",
+      "remote_control_id": "",
+      "match_field": "",
+      "manual_control_id": "",
+      "extra_fields": true,
+      "on_error": "keep_all"
+    }
+  }
+}
