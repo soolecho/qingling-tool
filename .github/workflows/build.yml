@@ -43,7 +43,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt -r requirements-build.txt
-          python -c "import PyQt6, openpyxl, win32com, xlwings, nuitka; print('deps ok')"
+          python -c "import PyQt6, openpyxl, win32com, xlwings, nuitka, python_calamine; assert hasattr(python_calamine, 'CalamineWorkbook'); print('deps ok')"
 
       - name: Build with Nuitka (MinGW, same toolchain as local)
         # build.bat 自己做 cd /d %~dp0、编译、拷 xlwings、把 exe 改成中文名

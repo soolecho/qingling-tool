@@ -53,7 +53,7 @@ rem chain -- .github/workflows/build.yml sets NUITKA_NO_CCACHE=1 for that.
 if defined NUITKA_NO_CCACHE set NUITKA_CACHE_FLAG=--disable-cache=ccache
 if not defined CCACHE_DIR set CCACHE_DIR=%LOCALAPPDATA%\ccache-nuitka
 
-python -m nuitka --standalone --enable-plugin=pyqt6 --mingw64 --assume-yes-for-downloads --windows-console-mode=attach --windows-icon-from-ico=assets\qingling.ico --include-data-files=assets\qingling-icon.png=assets\qingling-icon.png --windows-company-name="ZongDiao" --windows-product-name="自动推送" --windows-file-description="自动推送 - 定时生成通报表并推送企微/明道云" --windows-file-version=1.0.7.0 --windows-product-version=1.0.7.0 --jobs=4 %NUITKA_CACHE_FLAG% --output-dir=dist --output-filename=qingling-tool.exe --include-package=win32com main.py
+python -m nuitka --standalone --enable-plugin=pyqt6 --mingw64 --assume-yes-for-downloads --windows-console-mode=attach --windows-icon-from-ico=assets\qingling.ico --include-data-files=assets\qingling-icon.png=assets\qingling-icon.png --windows-company-name="ZongDiao" --windows-product-name="自动推送" --windows-file-description="自动推送 - 定时生成通报表并推送企微/明道云" --windows-file-version=1.0.8.0 --windows-product-version=1.0.8.0 --jobs=4 %NUITKA_CACHE_FLAG% --output-dir=dist --output-filename=qingling-tool.exe --include-package=win32com --include-package=python_calamine main.py
 if errorlevel 1 goto fail
 
 echo.

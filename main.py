@@ -74,7 +74,8 @@ import wxwork_push
 from defaults import DEFAULT_NOTIFY_TEXT, DEFAULT_WECHAT, DEFAULT_SEND_BOOK
 from pipeline import (run_pipeline, list_template_sheets, PipelineError,
                       find_latest_zip, find_latest_source,
-                      norm_source_type, source_label, source_exts)
+                      norm_source_type, source_label, source_exts,
+                      calamine_usable)
 from wecom_push import WecomRobot, WecomError
 from mingdao_client import MingdaoClient, MingdaoError
 import task_store
@@ -11564,6 +11565,40 @@ def check_env():
             else "  WARN 已有实例在运行（正常：说明单实例生效）")
     except Exception as e:
         out(f"  WARN 单实例检测失败: {e}")
+    # 读表引擎自检：现写一张小 xlsx，两种引擎各读一次。
+    # 打包版 calamine 曾经只剩 .pyd、没有 CalamineWorkbook 属性，导致
+    # 所有 xlsx 源表读不进来（1.0.4~1.0.6）。这条自检就是盯这个缝。
+    try:
+        import openpyxl as _opx
+        import pandas as _pd
+        probe_x = os.path.join(tempfile.gettempdir(), "_env_read_check.xlsx")
+        _wb = _opx.Workbook()
+        _ws = _wb.active
+        _ws.append(["地市", "串号", "数量"])
+        _ws.append(["青岛", "041607000076618", 12])
+        _wb.save(probe_x)
+        _wb.close()
+        _df = _pd.read_excel(probe_x, engine="openpyxl")
+        out(f"  OK   读表 openpyxl（{_df.shape[0]} 行 × {_df.shape[1]} 列）")
+        if calamine_usable():
+            _df2 = _pd.read_excel(probe_x, engine="calamine")
+            same = (list(_df2.columns) == list(_df.columns)
+                    and _df2.shape == _df.shape)
+            if same:
+                out("  OK   读表 calamine 可用（比 openpyxl 快 6~8 倍）")
+            else:
+                ok = False
+                out("  FAIL calamine 读出来的列名/形状和 openpyxl 不一致")
+        else:
+            out("  WARN calamine 不可用 → 回退 openpyxl"
+                "（18 万行的表要多花约 2 分钟）")
+        try:
+            os.remove(probe_x)
+        except Exception:
+            pass
+    except Exception as e:
+        ok = False
+        out(f"  FAIL 读表自检失败: {e}")
     tasks = task_store.list_task_files()
     out(f"任务文件: {len(tasks)} 个")
     for p in tasks:
