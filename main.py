@@ -4020,7 +4020,15 @@ class MainWindow(QMainWindow):
                     except Exception:
                         break
                 return []
-            df = pd.read_excel(path, nrows=0)
+            # 引擎必须显式给：pandas 3.1 起 .xlsx 默认读引擎变成了 calamine，
+            # 打包后那条路是坏的（python_calamine 原生模块不完整）。
+            eng = "xlrd" if low.endswith(".xls") else "openpyxl"
+            try:
+                df = pd.read_excel(path, nrows=0, engine=eng)
+            except Exception:
+                df = pd.read_excel(
+                    path, nrows=0,
+                    engine=("calamine" if eng == "openpyxl" else "openpyxl"))
             return [str(c).strip() for c in df.columns]
         except Exception:
             return []
@@ -10331,6 +10339,12 @@ class MainWindow(QMainWindow):
             except RunCancelled:
                 raise
             except Exception as e:
+                # 会话过期（大票根过期）重试多少次都一样：立刻抛出去，让
+                # 失败处理弹「站点登录」框（登完自动续跑）。否则用户先得
+                # 盯着三轮「60 秒后自动重试」的倒计时，才看到登录框。
+                if self._need_site_login(str(e)):
+                    log("✘ 站点会话过期，不再等自动重试，直接弹登录框")
+                    raise
                 if attempt >= pol["times"] or not retry_policy.is_retryable(e):
                     if attempt and pol["times"] > 0:
                         log(f"  已自动重试 {attempt} 次仍失败，放弃")

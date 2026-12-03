@@ -448,6 +448,7 @@ def login(base, user, pwd, vcode, pub_b64=None):
     if requests is None:
         raise SiteLoginError("缺少 requests 库")
     enc = encrypt_password(user, pwd, pub_b64)
+    enc_input = enc          # 界面上这次真正输入的密码（诊断用）
     enc_src = "当前输入"
     # 优先复用「获取验证码」那次的会话和 lt —— 验证码绑在它的 JSESSIONID 上。
     # 直接复用 session 对象本身，不拿 cookies 重建（重建会丢属性、可能发错票）。
@@ -493,6 +494,21 @@ def login(base, user, pwd, vcode, pub_b64=None):
                 ok, msg, final = True, "", final2
             elif msg2:
                 msg = msg2
+    # 这次输入的密码跟「获取验证码」那次不一样 → 大概率白提交。
+    # CAS 的短信码是绑那次请求的账号密码一起校验的，密码换了必然报
+    # 「验证码有误」，用户只会以为是短信码的问题，一路重试到发火。
+    # 所以先用发码那次的凭据补一枪：那是唯一能让这个码生效的密码，
+    # 成功的话用户连短信都不用重发。
+    pend_enc = (pend or {}).get("enc") or ""
+    if (not ok) and pend_enc and enc != pend_enc:
+        ok2, msg2, final2 = _post_login(sess, url, lt_used, ex_used, referer,
+                                        user, pend_enc, vcode)
+        tried += 1
+        if ok2:
+            ok, msg, final = True, "", final2
+            enc = pend_enc           # 存会话时用生效的那组
+        elif msg2:
+            msg = msg2
     if not ok:
         # 失败也把会话放回去：验证码还绑在这个会话上，用户改正/再点一次
         # 「登录」（不重新发码）就能接着用，不用再等一分钟冷却。
@@ -502,20 +518,25 @@ def login(base, user, pwd, vcode, pub_b64=None):
             pass
         # 把会话是否一致写进报错里：下次再出问题，日志本身就能定位。
         sid_after = _session_id(sess)
-        cred_same = (not pend or not pend.get("enc") or enc == pend["enc"])
+        cred_same = (not pend or not pend.get("enc") or enc_input == pend["enc"])
         diag = (f"提交 {tried} 次；会话"
                 f"{'一致' if sid_after == sid_before else '已变化'}"
                 f"（{(sid_before or '无')[:8]}→{(sid_after or '无')[:8]}）；"
                 f"账号密码与发码时"
                 f"{'一致' if cred_same else '不一致'}（{enc_src}）")
+        hint = ""
+        if not cred_same:
+            hint = ("\n· 这次填的密码和点「获取验证码」时填的不一样。"
+                    "验证码是跟那一次的密码绑在一起的，两个不一样必然失败 ——"
+                    "重新点一次「获取验证码」，拿到码马上登录即可。")
         if "验证码" in msg:
             raise SiteLoginError(
                 f"登录失败：{msg}。请重新点「获取验证码」拿新码，"
                 "拿到后立刻提交登录（验证码有时效，且必须和发短信是同一次会话）"
-                f"\n· {diag}")
+                f"\n· {diag}{hint}")
         raise SiteLoginError("登录失败" + (f"：{msg}" if msg else
                                           "（账号、密码或短信码不对）")
-                             + f"\n· {diag}")
+                             + f"\n· {diag}{hint}")
     # 成功：CASTGC 已进 jar，Location 链路上的各应用 JSESSIONID 也在了
     entry = upsert_site(base, user, pwd, _jar_cookies(sess))
     return entry

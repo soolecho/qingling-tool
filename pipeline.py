@@ -651,27 +651,60 @@ def load_table(path, log=print, sheet=""):
             f"建议另存为 .xlsx 或 .csv 再处理")
 
 
+def _read_engine_chain(path, engine=None):
+    """读表用哪些引擎，按顺序试第一个能用的。
+
+    **不能把引擎交给 pandas 的默认值**：pandas 3.1 起 .xlsx 的默认读引擎
+    从 openpyxl 换成了 calamine（靠 python_calamine 的原生模块），而 Nuitka
+    打进去的 python_calamine 包是残缺的（只有 .pyd，没有 __init__ 里的
+    导出名），一读就报
+        module 'python_calamine' has no attribute 'CalamineWorkbook'
+    所以这里显式点 openpyxl，真读不动再退到 calamine（反过来也兜一次）。
+    """
+    ext = os.path.splitext(str(path))[1].lower()
+    if engine:
+        first = engine
+    else:
+        first = "xlrd" if ext == ".xls" else "openpyxl"
+    others = ("calamine", "openpyxl") if ext != ".xls" else ("calamine",)
+    return [first] + [e for e in others if e != first]
+
+
 def _read_excel_sheet(path, sheet, engine=None, log=print, header=0):
     """读 .xls/.xlsx 的指定工作表；sheet 为空时取第一个。
 
     指定了但不存在时**直接报错并列出可用的**，不要悄悄读第一个 ——
     多段任务里读错 sheet 会得到一份完全不对的数据，比报错难查得多。
     """
-    kw = {"engine": engine} if engine else {}
+    sheet = str(sheet or "").strip()
+    base_kw = {}
     if header:
-        kw["header"] = int(header)
-    if not sheet:
-        return pd.read_excel(path, **kw)
-    try:
-        names = pd.ExcelFile(path, **kw).sheet_names
-    except Exception:
-        names = []
-    if names and sheet not in names:
-        raise PipelineError(
-            f"[{os.path.basename(path)}] 里没有工作表 [{sheet}]，"
-            f"可用: {names}")
-    log(f"读取源表工作表: {sheet}")
-    return pd.read_excel(path, sheet_name=sheet, **kw)
+        base_kw["header"] = int(header)
+    chain = _read_engine_chain(path, engine)
+    last = None
+    for i, eng in enumerate(chain):
+        kw = dict(base_kw, engine=eng)
+        try:
+            if not sheet:
+                return pd.read_excel(path, **kw)
+            try:
+                names = pd.ExcelFile(path, **kw).sheet_names
+            except Exception:
+                names = []          # 这个引擎开不了文件，换下一个
+            if names and sheet not in names:
+                raise PipelineError(
+                    f"[{os.path.basename(path)}] 里没有工作表 [{sheet}]，"
+                    f"可用: {names}")
+            log(f"读取源表工作表: {sheet}")
+            return pd.read_excel(path, sheet_name=sheet, **kw)
+        except PipelineError:
+            raise
+        except Exception as e:
+            last = e
+            if i + 1 < len(chain):
+                log(f"提示：用 {eng} 读表没成功（{e}），"
+                    f"换 {chain[i + 1]} 再试一次")
+    raise last
 
 
 _INT_RE = re.compile(r"^-?\d+$")

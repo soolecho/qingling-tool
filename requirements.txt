@@ -1,8 +1,13 @@
-PyQt6>=6.4
+PyQt6>=6.4,<7
 pyzipper>=0.3.6
-pandas>=1.5
-openpyxl>=3.1
-xlwings>=0.30
-xlrd>=2.0
-requests>=2.28
+# 版本必须钉死：pandas 3.1 起 .xlsx 的默认读引擎从 openpyxl 换成了
+# calamine（python_calamine 原生模块），Nuitka 打进去的 python_calamine
+# 是残缺的，读表直接报
+#   module 'python_calamine' has no attribute 'CalamineWorkbook'
+# 代码里已经显式指定 engine="openpyxl" 兜住了，但打包环境也别乱跳。
+pandas==3.0.2
+openpyxl>=3.1,<4
+xlwings>=0.30,<1
+xlrd>=2.0,<3
+requests>=2.28,<3
 pywin32>=306
