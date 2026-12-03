@@ -4199,6 +4199,17 @@ class MainWindow(QMainWindow):
         for i, w in enumerate((108, 56, 168, 122, 68, 96, 92, 132)):
             self.tbl_write.setColumnWidth(i, w)
         self.tbl_write.setMinimumHeight(86)
+        # 顶层 template.sheets 只是「当前段」的镜像：有些任务文件（脚本生成、
+        # 或只填了 stages 的）镜像留空，网格就会 0 行，点生成直接报
+        # 「请至少配置一条写入设置」—— 明明段里是配好的。这里按当前段补一次。
+        if not (self.cfg.get("template") or {}).get("sheets"):
+            try:
+                _sts = self._stage_list()
+                if _sts:
+                    stages_mod.apply_stage_to_flat(
+                        self.cfg, _sts[self._stage_idx()])
+            except Exception as e:
+                print(f"补平铺配置失败（不影响其它）: {e}", flush=True)
         for item in self.cfg["template"].get("sheets", []):
             self._add_write_row(item)
         form.addRow("", self.tbl_write)
