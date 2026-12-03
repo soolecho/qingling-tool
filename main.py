@@ -4188,14 +4188,15 @@ class MainWindow(QMainWindow):
         form.addRow("固化公式:", self.ck_freeze)
 
         # ---- 写入设置表：sheet 选择 / 起始列 / 公式列自动填充
-        self.tbl_write = QTableWidget(0, 7)
+        self.tbl_write = QTableWidget(0, 8)
         self.tbl_write.setHorizontalHeaderLabels([
             "Sheet", "起始列", "写入列(空=全部，可点选…)",
-            "公式列(自动填充)", "公式起始行", "文本格式列(@)", "空值写法"])
+            "公式列(自动填充)", "公式起始行", "文本格式列(@)", "空值写法",
+            "写入方式"])
         self.tbl_write.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Interactive)
         self.tbl_write.horizontalHeader().setStretchLastSection(False)
-        for i, w in enumerate((108, 56, 168, 122, 68, 96, 92)):
+        for i, w in enumerate((108, 56, 168, 122, 68, 96, 92, 132)):
             self.tbl_write.setColumnWidth(i, w)
         self.tbl_write.setMinimumHeight(86)
         for item in self.cfg["template"].get("sheets", []):
@@ -4228,7 +4229,11 @@ class MainWindow(QMainWindow):
             "每次写入前全量替换这些列的旧内容，"
             "数据区里块外的旧数据也会一起清掉；"
             "<b>空值写法</b>：默认写 <b>-</b>（和网页导出对齐，老模板公式靠它判空），"
-            "模板公式用 <b>=\"\"</b>/ISBLANK 判空时改成<b>留空</b>")
+            "模板公式用 <b>=\"\"</b>/ISBLANK 判空时改成<b>留空</b>；"
+            "<b>写入方式</b>：默认<b>全量替换</b>；同一个 Sheet 要放两张表时，"
+            "把下面那条改成<b>追加到上一条之后</b> —— 数据直接接在上一条最后一行"
+            "下面，表头只写一次，公式列自动延长到最后一行（在「数据段」里加一段、"
+            "写入同一个 Sheet 也可以接）")
         lbl_hint.setWordWrap(True)
         form.addRow("", lbl_hint)
         # 表头也标一下范围写法，免得只有底部小字看得到
@@ -4304,6 +4309,23 @@ class MainWindow(QMainWindow):
             "· 留空：写真空单元格 —— 模板公式用 =\"\" 或 ISBLANK() 判空时选。\n"
             "每张写入 Sheet 可以单独设。")
         self.tbl_write.setCellWidget(r, 6, cmb_blank)
+
+        # 写入方式：全量替换 / 追加到上一条之后（同一个 sheet 放两张表，
+        # 后一张的数据直接接在前一张最后一行下面，表头只写一次）
+        cmb_append = QComboBox()
+        cmb_append.addItem("全量替换", "replace")
+        cmb_append.addItem("追加到上一条之后", "append")
+        cmb_append.setCurrentIndex(
+            1 if stages_mod._truthy(item.get("append"), False) else 0)
+        cmb_append.setToolTip(
+            "同一个 Sheet 要放两张表时用：\n"
+            "· 全量替换（默认）：写之前把这块旧内容清空，整块重写；\n"
+            "· 追加到上一条之后：这一条的数据直接接在「上一条同 Sheet 的写入配置」\n"
+            "  写完的最后一行后面，表头不重复写（两条表头只算第一张表的）。\n"
+            "追加要求：同一个 Sheet、同一起始列、同样的表头行，列名能对上；\n"
+            "公式列会自动延长到接完的最后一行。\n"
+            "任务文件字段：template.sheets[].append")
+        self.tbl_write.setCellWidget(r, 7, cmb_append)
 
     def _del_write_rows(self):
         rows = {i.row() for i in self.tbl_write.selectedItems()}
@@ -4433,6 +4455,7 @@ class MainWindow(QMainWindow):
                               self._write_cell_text(r, 5).replace("，", ",")
                               .split(",") if c.strip()],
                 "blank_mode": self._write_cell_text(r, 6) or "dash",
+                "append": self._write_cell_text(r, 7) == "append",
                 "full_replace": True,
                 "overwrite_template": False,
             })

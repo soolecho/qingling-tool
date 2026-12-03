@@ -260,6 +260,9 @@ DEFAULT_CONFIG = {
             {"sheet": "当日应装工单", "start_col": "A", "columns": [],
              "formula_cols": [], "formula_template_row": None,
              "text_cols": [], "full_replace": True,
+             # 同一个 sheet 要放两张表时：第二条写 append=True，
+             # 数据直接接在上一条最后一行下面（表头只写一次，公式列自动延长）
+             "append": False,
              # 空值怎么写：
              #   dash（默认）= 写 "-"，和网页导出对齐 —— 老模板公式靠
              #       `AJ2="-"` 判「无首约」，写空白会把这些全算成超时。

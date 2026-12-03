@@ -1256,6 +1256,94 @@ def _cleanup(paths):
             pass
 
 
+# ---------------------------------------------------------------- 表接龙（追加）
+
+def _flag(v):
+    """配置里的布尔值可能存成 "false"/"0"/""，别用 bool("false")。"""
+    if isinstance(v, bool):
+        return v
+    if v is None or v == "":
+        return False
+    if isinstance(v, (int, float)):
+        return v != 0
+    return str(v).strip().lower() not in ("0", "false", "no", "off", "关", "否")
+
+
+def merge_append_items(sheet_items, log=print):
+    """把「追加」的写入配置并进它上面那条同 sheet 的配置里。
+
+    为什么在数据层合并、而不是让每个引擎各自处理「从第几行接着写」：
+    追加的语义就是「同结构接龙」（表头只写一次，后面的数据直接接在上一段
+    最后一行下面），那就是 df 上下拼接。拼完还是一条普通的写入配置，
+    xlwings / XML 两个引擎都不用改，公式列自然延长到最后一行，
+    「全量替换 / 块外清理 / 空值写法」这些也全都照旧生效。
+
+    约定（不满足就报错，别默默写错）：
+      · 同 sheet、同起始列、同表头行；
+      · 追加段的列名要覆盖上一条的写入列（列顺序可以不同，按上一条排）。
+    """
+    out, last = [], {}
+    for it in (sheet_items or []):
+        sheet = str(it.get("sheet") or "").strip()
+        if not _flag(it.get("append")):
+            prev = last.get(sheet)
+            if prev is not None and prev.get("df") is not None:
+                log(f"提示：sheet[{sheet}] 前面已经写过一段，这条又是"
+                    f"「全量替换」，会把前面接的内容整块清掉重写")
+            out.append(it)
+            last[sheet] = it
+            continue
+
+        base = last.get(sheet)
+        if base is None or base.get("df") is None:
+            raise PipelineError(
+                f"sheet[{sheet}] 有一条写成了「追加」，但它上面没有同一 sheet 的"
+                f"写入配置 —— 追加必须接在一条「全量替换」的后面")
+        add = it.get("df")
+        if add is None:
+            raise PipelineError(f"sheet[{sheet}] 追加段没有数据")
+
+        def _start_col(item):
+            return str(item.get("start_col") or "A").strip().upper()
+
+        if _start_col(base) != _start_col(it):
+            raise PipelineError(
+                f"sheet[{sheet}] 追加段的起始列是 {it.get('start_col') or 'A'}，"
+                f"上一条是 {base.get('start_col') or 'A'}；接龙要求两段写在同一批列上")
+        if int(base.get("header_row") or 1) != int(it.get("header_row") or 1):
+            raise PipelineError(
+                f"sheet[{sheet}] 追加段的表头行和上一条不一致"
+                f"（{it.get('header_row')}/{base.get('header_row')}）")
+
+        base_cols = list(base.get("columns") or base["df"].columns)
+        add_cols = list(it.get("columns") or add.columns)
+        missing = [c for c in base_cols if c not in add.columns]
+        if missing:
+            raise PipelineError(
+                f"sheet[{sheet}] 追加段缺少这些列：{missing}；"
+                f"接龙要求两张表的列名一致（现有: {list(add.columns)[:12]}）")
+        if it.get("columns") and add_cols != base_cols:
+            log(f"提示：sheet[{sheet}] 追加段的写入列顺序和上一条不同，"
+                f"按上一条的列顺序排：{base_cols}")
+
+        # 只取上一条要写的列，顺序也按上一条来
+        piece = add.reindex(columns=base_cols)
+        base["df"] = pd.concat([base["df"], piece], ignore_index=True,
+                               sort=False)
+        log(f"sheet[{sheet}] 接龙：把「{it.get('name') or '追加段'}」的 "
+            f"{len(piece)} 行接在下面（表头只写一次，合计 {len(base['df'])} 行）")
+
+        # 这几项是「写的时候」的开关，合并后只能听第一条的，说一声免得白配
+        for k, title in (("blank_mode", "空值写法"),
+                         ("text_cols", "文本格式列"),
+                         ("formula_cols", "公式列"),
+                         ("formula_template_row", "公式起始行")):
+            if it.get(k) not in (None, "", [], base.get(k)):
+                log(f"提示：sheet[{sheet}] 追加段自己配的「{title}」不生效，"
+                    f"以第一条为准")
+    return out
+
+
 # ---------------------------------------------------------------- 写通报表（入口）
 
 def write_template(template_path, output_path, sheet_items, log=print,
@@ -1266,6 +1354,7 @@ def write_template(template_path, output_path, sheet_items, log=print,
         "sheet", "df", "start_col", "columns", "header_row", "write_header",
         "formula_cols", "formula_template_row", "text_cols",
         "full_replace", "overwrite_template",
+        "append",   # True = 接在上一条同 sheet 的配置后面（表头不重复写）
     }]
 
     流程：模板/成品都先落到 %TEMP%/qingling-work 里操作，写完再搬回目标
@@ -1278,6 +1367,9 @@ def write_template(template_path, output_path, sheet_items, log=print,
         raise PipelineError(f"通报模板不存在: {template_path}")
     if not sheet_items:
         raise PipelineError("没有配置任何写入 sheet（template.sheets 为空）")
+
+    # 「追加」先在数据层并成一条，两个引擎拿到的还是普通的单条写入配置
+    sheet_items = merge_append_items(sheet_items, log)
 
     out_parent = os.path.dirname(os.path.abspath(output_path))
     os.makedirs(out_parent, exist_ok=True)
