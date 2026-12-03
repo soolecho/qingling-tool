@@ -20,7 +20,7 @@ _last_task.txt
 dist/
 dist_*/
 dist_newbuild_partial*
-exe/
+exe
 installer/output/
 *.exe
 nuitka-crash-report.xml
