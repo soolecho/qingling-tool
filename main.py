@@ -80,6 +80,8 @@ from wecom_push import WecomRobot, WecomError
 from mingdao_client import MingdaoClient, MingdaoError
 import task_store
 import task_lock
+import ui_watchdog
+import path_probe
 
 # 任务上锁（只读）时要逐个禁用的控件类型。
 # 只列「能改出东西」的；QLabel 和折叠标题条（FoldBox.btn 会被单独跳过）不在此列，
@@ -2097,7 +2099,15 @@ class MainWindow(QMainWindow):
         self.runner = None
         self._sched_busy = False
         self._sched_refreshing = False
-        self._build_ui()
+        self._rebuilding = True
+        try:
+            self._build_ui()
+        finally:
+            self._rebuilding = False
+        # 建界面时回填配置会触发「切文件夹 / 换来源类型」的信号，那些信号顺手
+        # 扫了一遍目录。目录在网络盘（Z: 之类）上时这一下要等 SMB 超时，
+        # 界面就像卡死。现在建界面期间一律不扫，等界面出来了再扫一次。
+        QTimer.singleShot(0, self._on_detect_zip)
         self._refresh_sched_table()
         self._init_tray()
         # 每 30 秒检查一次有没有到点的任务
@@ -2105,6 +2115,9 @@ class MainWindow(QMainWindow):
         self.sched_timer.setInterval(30000)
         self.sched_timer.timeout.connect(self._sched_tick)
         self.sched_timer.start()
+        # 卡死探针：界面真卡住（不是慢）时，把主线程调用栈写到 logs 下，
+        # 下次「打开任务没反应」不用靠猜。
+        self._start_watchdog()
         n_on = sum(1 for t in self.schedule["tasks"] if t.get("enabled"))
         if migrated:
             self._log(f"首次启动：已把旧配置迁移成任务文件（共 "
@@ -2134,36 +2147,56 @@ class MainWindow(QMainWindow):
         out = []
         tpl = (cfg.get("template") or {})
         tpl_path = str(tpl.get("path") or "").strip()
-        if tpl_path and not os.path.exists(tpl_path):
-            out.append(("通报表模板", tpl_path, "文件不存在",
-                        "「② 通报表」→ 模板文件 → 选择模板"))
+        if tpl_path:
+            hit = path_probe.exists(tpl_path)
+            if hit is None:
+                out.append(("通报表模板", tpl_path,
+                            path_probe.slow_root_note(tpl_path),
+                            "「② 通报表」→ 模板文件 → 重新选一次"))
+            elif not hit:
+                out.append(("通报表模板", tpl_path, "文件不存在",
+                            "「② 通报表」→ 模板文件 → 选择模板"))
         z = cfg.get("zip") or {}
         z_src = norm_source_type(z.get("source_type"))
         z_label = source_label(z_src)
         if (z.get("mode") or "folder").lower() == "file":
             p = str(z.get("path") or "").strip()
-            if p and not os.path.exists(p):
-                out.append((f"原始表{z_label}", p, "文件不存在",
-                            f"「① 原始表」→ {z_label}路径 → 选择文件"))
+            if p:
+                hit = path_probe.exists(p)
+                if hit is None:
+                    out.append((f"原始表{z_label}", p,
+                                path_probe.slow_root_note(p),
+                                f"「① 原始表」→ {z_label}路径 → 重新选一次"))
+                elif not hit:
+                    out.append((f"原始表{z_label}", p, "文件不存在",
+                                f"「① 原始表」→ {z_label}路径 → 选择文件"))
         else:
             d = str(z.get("dir") or "").strip()
-            if d and not os.path.isdir(d):
-                out.append((f"{z_label}文件夹", d, "文件夹不存在",
-                            f"「① 原始表」→ {z_label}文件夹 → 选择文件夹"))
+            if d:
+                hit = path_probe.isdir(d)
+                if hit is None:
+                    out.append((f"{z_label}文件夹", d,
+                                path_probe.slow_root_note(d),
+                                f"「① 原始表」→ {z_label}文件夹 → 重新选一次"))
+                elif not hit:
+                    out.append((f"{z_label}文件夹", d, "文件夹不存在",
+                                f"「① 原始表」→ {z_label}文件夹 → 选择文件夹"))
         # 表格文件不解压，临时目录那栏不影响结果，不用体检
         od = str(z.get("out_dir") or "").strip()
-        if z_src == "zip" and od and os.path.isabs(od) \
-                and not os.path.isdir(od):
-            out.append(("解压输出目录", od, "文件夹不存在",
-                        "「① 原始表」→ 解压临时目录 → 选择文件夹"))
+        if z_src == "zip" and od and os.path.isabs(od):
+            if path_probe.isdir(od) is False:
+                out.append(("解压输出目录", od, "文件夹不存在",
+                            "「① 原始表」→ 解压临时目录 → 选择文件夹"))
         # 成品输出目录：不存在没关系（运行时会自动建），但盘符都没有就得提醒
         out_dir = str(tpl.get("output_dir") or "").strip()
-        if out_dir and os.path.isabs(out_dir) and not os.path.isdir(out_dir):
-            drive = os.path.splitdrive(out_dir)[0]
-            if drive and not os.path.isdir(drive + os.sep):
-                out.append(("成品输出目录", out_dir,
-                            "盘符在本机不存在（会创建失败）",
-                            "「② 通报表」→ 成品输出目录 → 选择文件夹"))
+        if out_dir and os.path.isabs(out_dir):
+            hit = path_probe.isdir(out_dir)
+            if hit is False:
+                drive = os.path.splitdrive(out_dir)[0]
+                if drive and not os.path.isdir(drive + os.sep):
+                    out.append(("成品输出目录", out_dir,
+                                "盘符在本机不存在（会创建失败）",
+                                "「② 通报表」→ 成品输出目录 → 选择文件夹"))
         return out
 
     def _report_missing_paths(self, popup=True):
@@ -2679,30 +2712,91 @@ class MainWindow(QMainWindow):
         if p and os.path.abspath(p) != os.path.abspath(self.task_path or ""):
             self._open_task(p)
 
+    def _start_watchdog(self):
+        """界面卡死探针：主线程用 QTimer 打心跳，卡超过 20 秒就把栈写进 logs。
+
+        「打开任务没反应」这种问题，进程还在、日志停在同一行，从外面看不出
+        卡在哪；有了这份 _界面卡死_*.txt，下一次直接看主线程停在哪一行。
+        """
+        if getattr(self, "_watchdog", None) is not None:
+            self._watchdog.beat()
+            return
+        try:
+            self._watchdog = ui_watchdog.UiWatchdog(notify.LOGS_DIR)
+            self._watchdog.start()
+        except Exception:
+            self._watchdog = None
+            return
+        self._beat_timer = QTimer(self)
+        self._beat_timer.setInterval(1000)
+        self._beat_timer.timeout.connect(self._watchdog.beat)
+        self._beat_timer.start()
+
     def _open_task(self, path):
         """切换到另一个任务文件：先存当前，再重建界面填新配置。"""
         if not path or not os.path.exists(path):
             return
+        # 先落一行日志：万一重建界面时卡住，日志最后一行就是「卡在这」的证据
+        self._log(f"正在打开任务文件：{path}")
+        # 正在跑的时候别切任务：重建界面会把运行中的日志框/进度条一起销毁，
+        # 后台线程还在往它们身上写，轻则报错重则整个界面僵住。
+        if getattr(self, "_busy", False):
+            self._log("✘ 现在正在处理任务，先点「停止」再切换任务文件"
+                      "（界面重建会把运行中的控件销毁）")
+            return
+        if getattr(self, "_watchdog", None) is not None:
+            self._watchdog.beat()
         self._save_config(silent=True)
         self.task_path = path
         task_store.set_last_task(path)
-        self.cfg = task_store.read_task(path)
+        try:
+            self.cfg = task_store.read_task(path)
+        except Exception:
+            self._log("✘ 这个任务文件读不了，界面保持原样：\n"
+                      + traceback.format_exc())
+            return
         self.schedule = load_schedule()
         self._rebuild_ui()
         self._log(f"已打开任务：{task_store.task_name(path)}（{path}）")
 
     def _rebuild_ui(self):
         """按 self.cfg 重建整个界面（任务切换时用）。"""
+        t0 = time.time()
         self._rebuilding = True
         try:
             self._build_ui()          # setCentralWidget 会销毁旧控件
+        except Exception:
+            # 建界面中途抛异常 = 中央控件已经被换掉、只搭了一半，
+            # 用户看到的是一块点不动的空白窗口。这里必须把原因写进日志，
+            # 否则现场只剩「卡死」两个字，没法查。
+            err = traceback.format_exc()
+            self._rebuilding = False
+            try:
+                self._log("✘ 重建界面失败，界面可能空白/点不动：\n" + err)
+            except Exception:
+                print(err, flush=True)
+            return
         finally:
             self._rebuilding = False
-        self._fill_task_combo()
-        self._refresh_sched_table()
-        self._update_task_label()      # 标题里带不带「只读」由锁状态决定
-        self._update_tray_tip()
-        self._report_missing_paths()
+        for step, fn in (("任务下拉", self._fill_task_combo),
+                         ("定时表", self._refresh_sched_table),
+                         ("标题", self._update_task_label),
+                         ("托盘提示", self._update_tray_tip),
+                         ("路径体检", self._report_missing_paths)):
+            t = time.time()
+            try:
+                fn()
+            except Exception:
+                self._log(f"✘ 重建界面的「{step}」这一步失败：\n"
+                          + traceback.format_exc())
+            dt = time.time() - t
+            if dt >= 1.0:
+                self._log(f"   {step} 用了 {dt:.1f} 秒")
+        dt = time.time() - t0
+        if dt >= 2.0:
+            self._log(f"界面重建共 {dt:.1f} 秒")
+        # 界面出来了再扫目录（网络盘断线时也不会卡住重建，见 _on_detect_zip）
+        QTimer.singleShot(0, self._on_detect_zip)
 
     def _update_task_label(self):
         locked = hasattr(self, "cfg") and task_lock.is_locked(self.cfg)
@@ -3758,10 +3852,35 @@ class MainWindow(QMainWindow):
             self._on_detect_zip()
 
     def _on_detect_zip(self):
-        """扫描文件夹，把找到的最新文件显示出来（不起线程，纯目录扫描）。"""
+        """扫描文件夹，把找到的最新文件显示出来（不起线程，纯目录扫描）。
+
+        两个必须挡住的情况，否则界面会「假死」：
+        1. 正在回填配置（打开任务 / 切段）：setChecked 会连带触发这个函数，
+           这时扫一遍纯属白干，还拖慢打开速度；
+        2. 文件夹在 Z: 这类网络盘上而盘不通：os.listdir 会阻塞到 SMB 超时
+           （30~60 秒），一个任务里几个路径就是好几分钟，看着就是卡死。
+        """
+        folder = self.ed_zip_dir.text().strip()
+        if getattr(self, "_filling", False) or getattr(self, "_rebuilding", False):
+            return
+        if folder:
+            ready = path_probe.isdir(folder)
+            if ready is None:
+                self.lbl_zip_found.setText(
+                    "⏱ " + path_probe.slow_root_note(folder))
+                self.lbl_zip_found.setToolTip(
+                    f"{folder}\n这个目录现在连不上（网络盘/共享盘），"
+                    "先不扫描，免得界面卡住。盘连上后点「检测最新文件」重试。")
+                self.lbl_zip_found.setStyleSheet("color:#8a6d00;")
+                return
+            if not ready:
+                self.lbl_zip_found.setText("✘ 文件夹不存在：" + folder)
+                self.lbl_zip_found.setToolTip(folder)
+                self.lbl_zip_found.setStyleSheet("color:#b00020;")
+                return
         src_type = self._source_type()
         path, desc = find_latest_source(
-            self.ed_zip_dir.text().strip(),
+            folder,
             source_type=src_type,
             pattern=self.ed_zip_pat.text().strip(),
             name_contains=self.ed_zip_contains.text().strip(),
@@ -11772,7 +11891,28 @@ def main():
         else:
             task = task or task_store.get_last_task() or None
 
-    win = MainWindow(task)
+    try:
+        win = MainWindow(task)
+    except Exception:
+        # 启动就炸（打包环境缺东西、任务文件里有怪值……）：别让窗口静默消失，
+        # 把栈写到 logs 下并弹一句人话，用户至少能把这个文件发出来。
+        err = traceback.format_exc()
+        path = ""
+        try:
+            os.makedirs(notify.LOGS_DIR, exist_ok=True)
+            path = os.path.join(
+                notify.LOGS_DIR,
+                time.strftime("_启动失败_%Y%m%d-%H%M%S.txt"))
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(err)
+        except Exception:
+            print(err, flush=True)
+        QMessageBox.critical(
+            None, "启动失败",
+            "程序启动时出错了（界面没建起来）。\n\n"
+            f"详细原因已写到：\n{path or '（写文件也失败了，见控制台）'}\n\n"
+            "把这个文件发出来就能定位。")
+        return 1
     if server is not None:
         server.newConnection.connect(lambda: _serve_msg(server, win))
     win.show()

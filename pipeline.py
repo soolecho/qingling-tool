@@ -32,6 +32,8 @@
 import glob
 import json
 import os
+
+import path_probe
 import re
 import shutil
 import subprocess
@@ -222,7 +224,14 @@ def find_latest_source(folder, source_type=SOURCE_ZIP, pattern="",
     where = "文件夹（含子文件夹）" if recursive else "文件夹"
     if not folder:
         return None, f"未指定{label}{where}"
-    if not os.path.isdir(folder):
+    # 网络盘（Z: / \\服务器\共享）断线时 os.path.isdir 会一直阻塞到 SMB 超时，
+    # 跑批会「没反应」好几分钟。path_probe 会给个上限，连不上就说清是连不上。
+    hit = path_probe.isdir(folder)
+    if hit is None:
+        return None, (f"{label}文件夹现在连不上"
+                      f"（{path_probe.slow_root_note(folder)}），"
+                      f"确认网盘/共享盘已连接再跑: {folder}")
+    if not hit:
         return None, f"{label}文件夹不存在: {folder}"
 
     exts = source_exts(source_type)
