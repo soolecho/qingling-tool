@@ -22,6 +22,7 @@ from datetime import datetime
 import app_paths
 import fetch_json
 import notify
+import site_login
 from pipeline import run_pipeline, SkipRun, PipelineError
 
 BASE_DIR = app_paths.base_dir()
@@ -247,7 +248,9 @@ def main(argv=None):
             b = fetch_json.run_batch(cfg, log=log)
             if not b["ok"]:
                 if (cfg.get("fetch") or {}).get("fail_task", True):
-                    raise PipelineError("抓取失败：" + fetch_json.fail_text(b))
+                    raise PipelineError(
+                        "抓取失败：" + fetch_json.fail_text(b) + "\n"
+                        + fetch_json.all_errors_text(b))
                 log("⚠ 有表没抓到，但没勾「失败算任务失败」→ 用已有文件继续")
             # 刚下下来的文件 mtime 就是现在，别被「太新先跳过」挡在门外
             cfg["zip"] = dict(cfg.get("zip") or {})
@@ -269,6 +272,12 @@ def main(argv=None):
         import traceback
         tb = traceback.format_exc()
         log("【出错】\n" + tb)
+        # 定时任务是隔离子进程，弹不出登录框：得在日志和提醒里明说「去登一次」，
+        # 否则用户看到的就是一句「登录已失效」，不知道下一步做什么。
+        if site_login.looks_login_expired(tb):
+            log("⚠ 这次是站点登录态过期。定时任务没法自己弹登录框："
+                "请在软件里点一下「站点登录」重新登录（账号密码都存着），"
+                "下一轮定时就自动恢复正常。")
         dur = time.time() - t0
         if want_notify:
             send_result_notice(cfg, cfg_path, "failed", log,

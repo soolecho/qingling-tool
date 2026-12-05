@@ -878,6 +878,49 @@ def _expired_text(host, app_root, user):
             + f"。过程：{last_trace_text()}")
 
 
+# 「这个报错是不是登录态过期」—— 界面（main.py）、抓取（fetch_json.py）
+# 都拿这一份判据，别再各写一串关键字：2026-12-03 就是因为界面那边只认
+# 「登录会话已失效」「请打开软件「站点登录」重新登录」这几句原文，而抓取那边
+# 新加的几句（「站点会话没有生效」「导出接口回的是网页…」）一个字都不沾，
+# 结果会话过期了只往日志里写一行红字，登录框死活不弹。
+#
+# 判据分三层，命中任意一层就算：
+#   ① 我们自己抛的话里必带的名词（大票根 / 应用会话 / 站点会话 / 登录态）
+#   ② 「站点登录」+「重新登录 / 登录一次」这类指路的话（措辞改来改去也不怕）
+#   ③ 服务端自己用 JSON/HTML 明说的（登录失效 / 请重新登录 / 会话过期 …）
+_LOGIN_DEAD_WORDS = (
+    "大票根", "登录会话已失效", "登录已失效", "会话已失效", "登录态失效",
+    "站点登录态失效", "应用会话没能建立", "应用会话没有建立",
+    "站点会话没有生效", "站点会话未生效", "没有已登录的同站点会话",
+    "登录态没带上", "没登录过", "尚未登录",
+)
+_LOGIN_DEAD_MSG = (
+    "登录失效", "请重新登录", "重新登录一次", "未登录", "会话过期",
+    "登录已过期", "登录超时", "session expired", "not logged in",
+    "invalid session", "login required",
+)
+
+
+def looks_login_expired(text):
+    """这段报错/日志是不是在说「站点登录态过期了，得人工登一次」。
+
+    只判文本，不发请求、不碰界面 —— 定时任务（run_once）也能用。
+    """
+    t = str(text or "")
+    if not t.strip():
+        return False
+    if any(w in t for w in _LOGIN_DEAD_WORDS):
+        return True
+    low = t.lower()
+    # 指路的话：不管前后怎么措辞，只要一边说站点登录、一边让你重新登一次
+    if "站点登录" in t and any(w in t for w in
+                              ("重新登录", "登录一次", "登一次", "再登录")):
+        return True
+    if "⑩" in t and "登录" in t:
+        return True
+    return any(w in low for w in _LOGIN_DEAD_MSG)
+
+
 def _looks_unauth(resp):
     """这一步的响应是不是「没进去」：登录页 HTML，或 JSON 明说登录失效。
 

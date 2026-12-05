@@ -7801,7 +7801,7 @@ class MainWindow(QMainWindow):
         self.btn_fetch_probe = QPushButton("试抓一次")
         self.btn_fetch_probe.setToolTip(
             "真的请求一次，只报行数/列数/前几行，不落盘")
-        self.btn_fetch_probe.clicked.connect(self._on_fetch_probe)
+        self.btn_fetch_probe.clicked.connect(self._on_fetch_probe_clicked)
         arow.addWidget(self.btn_fetch_probe)
         self.btn_fetch_import = QPushButton("导入 JSON…")
         self.btn_fetch_import.setToolTip(
@@ -7810,7 +7810,7 @@ class MainWindow(QMainWindow):
         arow.addWidget(self.btn_fetch_import)
         self.btn_fetch_all = QPushButton("全部抓一遍")
         self.btn_fetch_all.setToolTip("按列表顺序把勾选的表都下一次（会覆盖同名文件）")
-        self.btn_fetch_all.clicked.connect(self._on_fetch_all)
+        self.btn_fetch_all.clicked.connect(self._on_fetch_all_clicked)
         arow.addWidget(self.btn_fetch_all)
         self.btn_fetch_diag = QPushButton("诊断文件…")
         self.btn_fetch_diag.setToolTip(
@@ -8852,6 +8852,16 @@ class MainWindow(QMainWindow):
                 self, "诊断文件夹",
                 f"打不开资源管理器（{e}）。手动打开这个路径：\n{d}")
 
+    def _on_fetch_probe_clicked(self):
+        """用户手点「试抓一次」：清掉连弹计数，并记住「登录成功后重试哪一步」。
+
+        续跑入口必须指回 _on_fetch_probe（不是这个包装），否则会把连弹计数
+        清成 0，登录成功但会话还是不通时对话框会一直弹下去。
+        """
+        self._site_login_tries = 0
+        self._retry_after_login = self._on_fetch_probe
+        self._on_fetch_probe()
+
     def _on_fetch_probe(self):
         self._fetch_sync_detail()
         it = fetch_json.norm_item(self._fetch_items[self._fetch_sel])
@@ -8950,13 +8960,16 @@ class MainWindow(QMainWindow):
         diag = [x for x in rest if "诊断文件" in x]
         if diag and len(rest) > 24:
             self._log("  " + diag[0])
+        self._fetch_last[self._fetch_sel] = "✘ " + short[:40]
+        self._fill_fetch_table(self._fetch_sel)
+        # 登录态过期就别让用户自己去 ⑩ 那边摸：直接弹登录框，登完自动重抓
+        if self._maybe_site_login(str(msg or "")):
+            return
         # 只有「请求头本身配错了」才推「修好请求头」；
         # 500 里也提到请求头（说的是「先别动」），别一看到这三个字就推
         if any(w in msg for w in ("填成了值", "缺了", "像是拼错了")):
             self._log("  → 点请求头表格下面的「修好请求头」，"
                       "自动拆成 app_key / app_secret / method / v 四行")
-        self._fetch_last[self._fetch_sel] = "✘ " + short[:40]
-        self._fill_fetch_table(self._fetch_sel)
 
     def _on_fetch_import(self):
         self._fetch_sync_detail()
@@ -8979,6 +8992,12 @@ class MainWindow(QMainWindow):
         self._fetch_last[self._fetch_sel] = (
             f"✔ {res['rows']} 行 × {res['cols']} 列")
         self._fill_fetch_table(self._fetch_sel)
+
+    def _on_fetch_all_clicked(self):
+        """用户手点「全部抓一遍」：清连弹计数，续跑入口指回 _on_fetch_all。"""
+        self._site_login_tries = 0
+        self._retry_after_login = self._on_fetch_all
+        self._on_fetch_all()
 
     def _on_fetch_all(self):
         """把列表里勾选的表全抓一遍（手动跑，不生成成品表）。"""
@@ -9021,12 +9040,17 @@ class MainWindow(QMainWindow):
         else:
             txt = fetch_json.fail_text(b)
             self._log("✘ 抓取有失败：" + txt.replace("\n", "；"))
-            # 如果只是登录态过期，弹登录框；登完自动重抓，不用再点一次
-            self._maybe_site_login(txt)
+            # 如果只是登录态过期，弹登录框；登完自动重抓，不用再点一次。
+            # 判据要看**全部**失败项：fail_text 只挑前 6 条，会话过期那条
+            # 排在第 7 个就漏了（多表时前面几条常是别的原因）。
+            self._maybe_site_login(txt + "\n"
+                                   + fetch_json.all_errors_text(b))
 
     def _on_fetch_all_fail(self, msg):
         last = str(msg or "").strip().splitlines()
         self._log("✘ 抓取出错：" + (last[-1] if last else "未知错误"))
+        # 整批抛异常（比如建会话时就炸了）同样弹登录框
+        self._maybe_site_login(str(msg or ""))
 
     def _check_fetch_dups(self):
         """两个表写成同一个文件名 → 后下的覆盖前面的，必须提前喊一声。"""
@@ -10556,7 +10580,11 @@ class MainWindow(QMainWindow):
             batch = fetch_json.run_batch(cfg, log=log)
             if not batch["ok"]:
                 if (cfg.get("fetch") or {}).get("fail_task", True):
-                    raise PipelineError("抓取失败：" + fetch_json.fail_text(batch))
+                    # 带上全部失败原因：上层据此判「要不要弹站点登录框」，
+                    # 只看前 6 条会把排后面的会话过期漏掉
+                    raise PipelineError(
+                        "抓取失败：" + fetch_json.fail_text(batch) + "\n"
+                        + fetch_json.all_errors_text(batch))
                 log("⚠ 有表没抓到，但没勾「失败算任务失败」→ 用 ① 里已有文件继续")
             # 刚下下来的文件 mtime 就是现在，别被「太新先跳过」挡在门外
             c["zip"]["min_age_sec"] = 0
@@ -11371,12 +11399,21 @@ class MainWindow(QMainWindow):
             print("保存运行日志失败:", e, flush=True)
             return ""
 
-    # 出现这些字眼说明失败是「站点登录态过期」，不是配置或数据的问题
+    # 老版本这里只认下面这几句原文，抓取那边换/加了措辞就漏（「站点会话
+    # 没有生效」「导出接口回的是网页…」都弹不出来）。现在统一走
+    # site_login.looks_login_expired()，这几句留作兜底，多认一点不吃亏。
     _SITE_LOGIN_HINTS = ("登录会话已失效", "应用会话没能建立",
                          "站点登录态失效", "请打开软件「站点登录」重新登录")
 
     def _need_site_login(self, text):
         t = str(text or "")
+        if not t:
+            return False
+        try:
+            if site_login.looks_login_expired(t):
+                return True
+        except Exception:
+            pass
         return any(h in t for h in self._SITE_LOGIN_HINTS)
 
     def _site_login_target(self):
@@ -11420,9 +11457,10 @@ class MainWindow(QMainWindow):
         base, user, pwd = self._site_login_target()
         dlg = SiteLoginDialog(
             self, base, user, pwd,
-            reason="这次运行发现站点会话已经失效（大票根过期）。\n"
+            reason="这次运行发现站点会话已经失效（大票根过期），"
+                   "或者这个站点还没登录过。\n"
                    "在这里登录一次就行：登录成功后会自动继续刚才的操作，"
-                   "不用回去重新点「开始处理」。\n"
+                   "不用回去重新点「开始处理」/「试抓一次」。\n"
                    "账号密码已经自动填好，改过的话会一起存下来。")
         code = dlg.exec()
         self._site_login_tries = getattr(self, "_site_login_tries", 0) + 1
@@ -11444,10 +11482,44 @@ class MainWindow(QMainWindow):
             self._refresh_site_choices()
         except Exception:
             pass
+        # 抓取项没填「站点会话」时，光登录也没用（请求根本不带 Cookie）。
+        # 同站点、且用户没自己选过的那些项，顺手补上 —— 否则登完再跑还是
+        # 一句「站点会话没有生效」，用户会以为登录没成功。
+        try:
+            self._attach_site_to_fetch(ent.get("base") or base)
+        except Exception as e:
+            print("补站点会话失败:", e, flush=True)
         cb = getattr(self, "_retry_after_login", None)
         if cb:
             QTimer.singleShot(0, cb)
         return True
+
+    def _attach_site_to_fetch(self, base):
+        """登录成功后，把站点地址补进「同站点、还没选站点」的抓取项。
+
+        只填空的、只填同 host 的，用户自己选过的一律不动。
+        """
+        base = str(base or "").strip()
+        if not base or not hasattr(self, "_fetch_items"):
+            return
+        m = re.match(r"^https?://([^/:]+(?::\d+)?)", base, re.IGNORECASE)
+        host = (m.group(1) if m else base).lower()
+        self._fetch_sync_detail()
+        hit = []
+        for i, raw in enumerate(self._fetch_items or []):
+            it = fetch_json.norm_item(raw)
+            if str(it.get("site_session") or "").strip():
+                continue
+            u = str(it.get("url") or "")
+            if host and host in u.lower():
+                self._fetch_items[i]["site_session"] = base
+                hit.append(it.get("name") or f"第 {i + 1} 项")
+        if hit:
+            self._fill_fetch_table(self._fetch_sel)
+            if hasattr(self, "_persist_fetch"):
+                self._persist_fetch()
+            self._log("  ↔ 这些抓取项的「站点会话」原本空着，已补成 "
+                      f"{base}：{'、'.join(hit)}（否则请求不带 Cookie）")
 
     def _on_worker_failed(self, tb_text, alert_on_fail=False):
         # 点「停止」也是从这里出来（RunCancelled），但它不是错误：

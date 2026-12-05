@@ -2444,6 +2444,20 @@ def fail_text(batch):
     return head + "：\n" + "\n".join("· " + e for e in errs[:6])
 
 
+def all_errors_text(batch):
+    """**全部**失败原因（每项一段），判「是不是登录态过期」时必须用它。
+
+    fail_text 只挑前 6 条给日志看；4 个表里会话过期那条排在第 7 个位置
+    时，按 fail_text 判就会漏掉，对话框不弹。
+    """
+    b = batch or {}
+    errs = [str(r.get("error") or "") for r in (b.get("items") or [])
+            if not r.get("ok")]
+    if not errs:
+        errs = [str(e) for e in (b.get("errors") or [])]
+    return "\n".join(errs)
+
+
 def warn_text(batch):
     """「生成了但缺数」的一句话摘要；没有就返回空串。"""
     b = batch or {}
