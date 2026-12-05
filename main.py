@@ -7471,6 +7471,22 @@ class MainWindow(QMainWindow):
         urow.addWidget(self.sp_fetch_to)
         fm.addRow("接口地址：", urow)
 
+        # 响应处理：这个地址回来的是「数据」还是「文件」。
+        # 网页上点「导出」走的是另一条路：一次请求回整个 xlsx，服务端生成的，
+        # 比按 page=1&limit=20000 翻 10 页再自己拼表快得多。
+        self.cmb_fetch_resp = QComboBox()
+        self.cmb_fetch_resp.addItem("接口数据（JSON，按需翻页）", "json")
+        self.cmb_fetch_resp.addItem("文件下载（网页「导出」那条路）", "file")
+        self.cmb_fetch_resp.setToolTip(
+            "接口数据 = 这个地址回的是 JSON 数据（现在这套，按页取全再写成表格）\n"
+            "文件下载 = 这个地址回的是**文件**（xlsx/zip），一次拿完，不翻页、\n"
+            "           不解析、也不自己写表；存盘时自动改成上面「输出文件名」\n\n"
+            "怎么找这个地址：网页上点「导出」，F12「网络」里那条真正下载文件的\n"
+            "请求（名字里常带 download / export / toExcel），把地址和参数抄过来。")
+        self.cmb_fetch_resp.currentIndexChanged.connect(
+            self._on_fetch_resp_changed)
+        fm.addRow("响应处理：", self.cmb_fetch_resp)
+
         # 站点会话：选「⑩ 站点登录」里登录好的站点，请求自动带 Cookie。
         # 可编辑下拉：已登录的站点都在候选里，也可以直接手敲一个地址。
         self.cmb_fetch_site = QComboBox()
@@ -8541,6 +8557,8 @@ class MainWindow(QMainWindow):
                 0 if it["method"] == "POST" else 1)
             self.cmb_fetch_mode.setCurrentIndex(
                 0 if it["body_mode"] == "json" else 1)
+            self.cmb_fetch_resp.setCurrentIndex(
+                0 if it.get("resp_mode") != "file" else 1)
             self.sp_fetch_to.setValue(int(it["timeout"]))
             self._refresh_site_choices(keep=str(it.get("site_session") or "")
                                        or "（不使用）")
@@ -8612,6 +8630,7 @@ class MainWindow(QMainWindow):
         it["url"] = self.ed_fetch_url.text().strip()
         it["method"] = self.cmb_fetch_method.currentData() or "POST"
         it["body_mode"] = self.cmb_fetch_mode.currentData() or "json"
+        it["resp_mode"] = self.cmb_fetch_resp.currentData() or "json"
         it["timeout"] = int(self.sp_fetch_to.value())
         site_txt = self.cmb_fetch_site.currentText().strip()
         it["site_session"] = "" if (
@@ -8648,6 +8667,22 @@ class MainWindow(QMainWindow):
         it["today_rollover"] = bool(self.ck_fetch_tprev.isChecked())
         it["rollover_day"] = int(self.sp_fetch_rday.value())
         self._update_page_hint(it)
+
+    def _on_fetch_resp_changed(self, *_):
+        """切换「接口数据 / 文件下载」：落盘 + 说清哪些设置不再起作用。"""
+        if getattr(self, "_fetch_filling", False):
+            return
+        self._fetch_sync_detail()
+        self._refresh_fetch_row(self._fetch_sel)
+        it = fetch_json.norm_item(self._fetch_items[self._fetch_sel])
+        if it.get("resp_mode") == "file":
+            self._log("这一项改成「文件下载」：请求回来的是整个文件，"
+                      "翻页设置和下面的「表头/数据行路径」都不再使用；"
+                      "存盘时自动改名成「"
+                      + fetch_json.out_name(it) + "」，① 那段照旧按文件名找。")
+            self._log("  先在网页上找到「导出」那条请求：F12 → 网络 → 点导出 → "
+                      "看 Name 里带 download/export 的那条，把地址和参数抄过来，"
+                      "然后点「试抓一次」——它会真下一次，文件直接存到 ① 的目录。")
 
     def _on_fetch_detail_changed(self, *_):
         if getattr(self, "_fetch_filling", False):
@@ -8840,6 +8875,25 @@ class MainWindow(QMainWindow):
 
     def _on_fetch_probe_ok(self, res):
         r = res or {}
+        if r.get("file_mode"):
+            # 文件下载模式：试抓就是真下一次，所以这里只说「下了多大、存哪了」
+            mb = (r.get("bytes") or 0) / 1024 / 1024
+            self._log(f"✔ 下载成功：{os.path.basename(str(r.get('path') or ''))}"
+                      f"（{mb:.1f} MB）")
+            self._log(f"  已存到：{r.get('path')}")
+            if r.get("page_note"):
+                self._log("  " + str(r["page_note"]))
+            if r.get("url_fix"):
+                # 猜中的导出地址要写回界面并落盘，否则定时任务还用旧地址
+                self.ed_fetch_url.setText(str(r["url_fix"]))
+                self._on_fetch_detail_changed()
+                self._persist_fetch()
+                self._log("  ↔ 地址已改成导出接口并存进任务配置")
+            if r.get("note"):
+                self._log("  ⚠ " + str(r["note"]))
+            self._fetch_last[self._fetch_sel] = f"✔ {mb:.1f} MB"
+            self._fill_fetch_table(self._fetch_sel)
+            return
         pages = int(r.get("pages") or 1)
         self._log(f"✔ 抓到了：{r.get('rows')} 行 × {r.get('cols')} 列"
                   + (f"，接口说共 {r.get('total')} 条"

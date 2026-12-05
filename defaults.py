@@ -139,6 +139,14 @@ DEFAULT_FETCH_ITEM = {
     "url": "",                 # 接口地址（不带 ? 参数也可以）
     "method": "POST",          # POST / GET
     "body_mode": "json",       # json=JSON body；form=表单(x-www-form-urlencoded)
+    # 响应处理：这个地址回来的是「数据」还是「文件」
+    #   json = 当接口数据：按 paging 翻页取全 → 写成 xlsx（现在这套）
+    #   file = 当文件：一次请求拿整个 xlsx/zip（网页上点「导出」走的那条路），
+    #          不翻页、不解析 JSON、也不自己写表；存盘时自动改名成
+    #          下面的「输出文件名」，扩展名按回来的真实类型定
+    # 18 万行的表按页取要 90~100 秒（每页 2 万条上限 × 10 页），
+    # 走导出通常几十秒就回来了，而且拿到的就是网页上那份表。
+    "resp_mode": "json",
     "timeout": 180,
     # 请求头 / 参数都是 [{key, value, checked}]，界面上是两列表格
     # 值里支持时间占位符：{{今日}} {{本月首日}} {{现在}} {{今日-7}} 见 fetch_vars

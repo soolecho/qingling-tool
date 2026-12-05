@@ -72,6 +72,11 @@ def norm_item(item):
         else "POST"
     out["body_mode"] = "form" if str(out.get("body_mode") or "") == "form" \
         else "json"
+    # 响应处理：json=把响应当接口数据解析（默认，要翻页）；
+    #           file=把响应当**文件**存下来（网页上点「导出」走的那条路）
+    _rm = str(out.get("resp_mode") or "").strip().lower()
+    out["resp_mode"] = "file" if _rm in (
+        "file", "download", "xlsx", "文件", "下载") else "json"
     out["timeout"] = max(5, int(out.get("timeout") or 180))
     out["name"] = str(out.get("name") or "").strip() or "抓取项"
     out["save_name"] = str(out.get("save_name") or "").strip()
@@ -1301,6 +1306,11 @@ def preview(item, now=None):
     lines = [f"{item['method']} {item['url']}",
              f"方式: {'表单' if item['body_mode'] == 'form' else 'JSON body'}",
              f"请求头: {json.dumps(heads, ensure_ascii=False)}"]
+    if item.get("resp_mode") == "file":
+        lines.append(f"响应处理: 文件下载（不翻页、不解析；存成 {out_name(item, now)}，"
+                     f"扩展名按回来的真实类型）")
+    else:
+        lines.append("响应处理: 接口数据（JSON）")
     site = str(item.get("site_session") or "").strip()
     if site:
         lines.append(f"站点会话: {site}（发请求前自动带登录 Cookie，掉线自动续票）")
@@ -1326,12 +1336,16 @@ def preview(item, now=None):
 # ------------------------------------------------------------------ 发请求
 
 def request_once(item, now=None, timeout=None, body=None, headers=None,
-                 _retried=False):
+                 _retried=False, raw_mode=False):
     """发一次请求，返回 dict：{'payload':..., 'text':..., 'status':...}
 
     body / headers 传了就用传进来的（翻页时要改 start），
     不传就按配置现算（占位符在这一刻展开）。
     失败抛 FetchError（消息里带 URL / 状态码 / 超时，方便事后排查）。
+
+    ``raw_mode=True``：把响应当**文件**收（不解析 JSON），返回里多带
+    ``raw``（bytes）和 ``headers``。网页「导出」那种接口用这个 ——
+    它回的是一整个 xlsx/zip，硬按 JSON 解析只会报「不是 JSON」。
 
     站点会话（item["site_session"]）：填了站点地址就先取登录好的 Cookie
     挂到请求头上。返回的是登录页 HTML（会话被踢）时自动用大票根续一次
@@ -1409,6 +1423,9 @@ def request_once(item, now=None, timeout=None, body=None, headers=None,
     if resp.status_code != 200:
         raise FetchError(http_fail_text(resp.status_code, text, item),
                          text=text, status=resp.status_code)
+    if raw_mode:
+        return _raw_result(item, resp, site=site, _retried=_retried, now=now,
+                           to=to, body=body, headers=headers)
     payload = json_report.load(text)
     if not payload:
         if _is_html(text) and site and not _retried:
@@ -1427,6 +1444,47 @@ def request_once(item, now=None, timeout=None, body=None, headers=None,
         return request_once(item, now=now, timeout=to, body=body,
                             headers=headers, _retried=True)
     return {"payload": payload, "text": text, "status": resp.status_code}
+
+
+def _raw_result(item, resp, site="", _retried=False, now=None, to=None,
+                body=None, headers=None):
+    """``raw_mode`` 的收尾：网页/会话失效要续票重试，其余原样交回 bytes。"""
+    raw = resp.content or b""
+    low = raw[:600].lower()
+    if b"<html" in low or b"<!doctype" in low or b"<body" in low:
+        if site and not _retried:
+            return request_once(item, now=now, timeout=to, body=body,
+                                headers=headers, _retried=True, raw_mode=True)
+        raise FetchError(
+            "导出接口回的是网页，不是文件 —— 十有八九是登录会话过期了"
+            "（服务端把你 302 回登录页）。\n"
+            "→ 去「⑩ 站点登录」重新登录一次，再点「试抓一次」",
+            text=raw[:2000].decode("utf-8", "replace"),
+            status=resp.status_code)
+    head = raw.lstrip()[:1]
+    if head in (b"{", b"["):
+        try:
+            payload = json.loads(raw.decode("utf-8", "replace"))
+        except Exception:
+            payload = None
+        if isinstance(payload, dict):
+            if site and not _retried and _json_session_expired(payload):
+                return request_once(item, now=now, timeout=to, body=body,
+                                    headers=headers, _retried=True,
+                                    raw_mode=True)
+            msg = str(payload.get("msg") or payload.get("message")
+                      or "").strip()
+            txt = json.dumps(payload, ensure_ascii=False)
+            raise FetchError(
+                "这个地址回的是 JSON 数据，不是文件"
+                + (f"（接口说：{msg}）" if msg else "") + "。\n"
+                "→ 它还是「查数据」的那个接口。在网页上点一次「导出」，"
+                "F12「网络」面板里找那条真正下载文件的请求（名字里常带 "
+                "download / export / toExcel），把它的地址和参数抄到这一项。\n"
+                f"响应开头：{txt[:300]}", text=txt,
+                status=resp.status_code)
+    return {"payload": None, "text": "", "status": resp.status_code,
+            "raw": raw, "headers": dict(getattr(resp, "headers", {}) or {})}
 
 
 def _json_session_expired(payload):
@@ -1514,6 +1572,10 @@ def probe(item, now=None):
     等于什么都没说，用户只能靠猜。
     """
     item = norm_item(item)
+    if item.get("resp_mode") == "file":
+        # 文件模式：试抓就是**真下一次**（存到 ① 的目录里），
+        # 这样用户点一次就能看到文件到底长什么样、叫什么名
+        return probe_download(item, now)
     mode_fix = {}
     try:
         payload, pages, pnote, mode_fix = fetch_auto(item, now, auto_max=False)
@@ -1769,13 +1831,401 @@ def diag_line(path):
 
 # ------------------------------------------------------------------ 编排：请求 → 表格
 
+# ---------------------------------------------------------------- 文件模式
+#
+# 有些报表系统除了「查数据」的分页接口，还留了一个「导出」入口：一次请求
+# 直接回一整个 xlsx/zip（网页上点「导出」走的就是它）。
+#
+# 为什么值得走这条路：18 万行的表按 page=1&limit=20000 要翻 10 页，
+# 每页 9~13 秒（实测 93 秒 / 103 秒），回来还得自己拼表写 xlsx；
+# 而导出是服务端一次性生成好整个文件，拿到的就是网页上那份表。
+#
+# 开关在抓取项的「响应处理 = 文件下载」：翻页、JSON 解析、写表格全部跳过，
+# 存盘时统一改成「输出文件名」（默认 = 抓取项名字），扩展名按回来的真实
+# 类型定 —— ① 那段照旧按文件名找最新文件，一个字都不用改。
+
+_FILE_EXTS = (".xlsx", ".xlsm", ".xls", ".csv", ".zip")
+_CTYPE_EXTS = (("spreadsheetml", ".xlsx"), ("ms-excel", ".xls"),
+               ("x-excel", ".xls"), ("text/csv", ".csv"),
+               ("application/zip", ".zip"))
+
+
+def _resp_header(resp_headers, want):
+    for k, v in (resp_headers or {}).items():
+        if str(k).lower() == want:
+            return str(v)
+    return ""
+
+
+def _cd_filename(cd):
+    """Content-Disposition 里的文件名（浏览器下载时那个名字）。"""
+    m = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", str(cd or ""), re.I)
+    if not m:
+        return ""
+    name = m.group(1).strip()
+    try:
+        import urllib.parse
+        name = urllib.parse.unquote(name)
+    except Exception:
+        pass
+    # 老系统常把 GBK 文件名按 latin-1 塞进来
+    for enc in ("utf-8", "gbk"):
+        try:
+            name = name.encode("latin-1").decode(enc)
+            break
+        except Exception:
+            continue
+    return name
+
+
+def _zip_members(raw):
+    """压缩包里的成员名（只看目录，不解压）。"""
+    import io as _io
+    import zipfile
+    try:
+        with zipfile.ZipFile(_io.BytesIO(raw)) as z:
+            return [i.filename for i in z.infolist() if not i.is_dir()]
+    except Exception:
+        return []
+
+
+def _guess_ext(raw, resp_headers=None):
+    """按「文件头 → Content-Type → 下载文件名」的顺序判断真实类型。
+
+    先看文件头：服务端经常 Content-Type 写 application/octet-stream，
+    只有 PK / D0CF11E0 这几个字节是骗不了人的。
+    返回 (扩展名, 命中的文件名)，认不出来返回 ("", "")。
+    """
+    resp_headers = resp_headers or {}
+    head = raw[:8]
+    if head.startswith(b"PK\x03\x04"):
+        # PK 开头有两种：真的 xlsx（里面是 xl/workbook.xml、xl/worksheets/…）
+        # 和「把几张表打成一个包」的 zip（成员名是 盘点明细.xlsx 这种）。
+        # 只看成员名以 .xlsx 结尾会把这个包误判成 xlsx —— 存下来就是个假 xlsx，
+        # 后面读表会说「不是有效文件」。所以只认 xl/ 这个内部目录。
+        members = _zip_members(raw)
+        if any(n.lower().startswith("xl/") for n in members):
+            return ".xlsx", ""
+        return ".zip", ""
+    if head.startswith(b"\xd0\xcf\x11\xe0"):
+        return ".xls", ""
+    ctype = _resp_header(resp_headers, "content-type").lower()
+    for key, ext in _CTYPE_EXTS:
+        if key in ctype:
+            if ext == ".zip":
+                return ".zip", ""
+            return ext, ""
+    name = _cd_filename(_resp_header(resp_headers, "content-disposition"))
+    ext = os.path.splitext(name)[1].lower()
+    if ext in _FILE_EXTS:
+        return ext, name
+    if ctype.startswith("text/"):
+        return ".csv", name
+    return "", name
+
+
+def _name_stem(item, now=None):
+    """输出文件名去掉扩展名（存盘时按真实类型再加回去）。"""
+    name = out_name(item, now)
+    stem, ext = os.path.splitext(name)
+    return stem if ext.lower() in _FILE_EXTS else name
+
+
+def _add_note(got, text):
+    """往 note 后面追加一句（已经有的提示别丢）。"""
+    if not text:
+        return got
+    old = str(got.get("note") or "").strip()
+    got["note"] = (old + "；" + text) if old else text
+    return got
+
+
+def _download_plan(item):
+    """从「查数据」的地址推导出「导出」的地址（含网页上那个 judge 预热请求）。
+
+    这套系统（hbtm-report）各页面命名并不统一，抓包（HAR）里实测四种写法：
+
+        getTTBuissnessInfo  → judgeDownloadGetTTBuissnessInfo.do
+                              downLoadGetTTBuissnessInfo.do
+        getGridCheckInfo    → judgeDownloadGetGridCheckInfo.do
+                              downloadGetGridCheckInfo.do
+        getTTInventoryInfo  → judgeDownloadTTInventoryInfo.do
+                              downloadTTInventoryInfo.do
+        queryzaiku          → （没有 judge）downloadzaiku
+
+    所以这里把几种写法都列出来，按可能性从高到低试；试通了把地址写回配置，
+    下次就直接命中。猜错只多一两个请求，不会有副作用。
+    """
+    url = str(item.get("url") or "").split("?")[0]
+    name = url.rsplit("/", 1)[-1]
+    orig_ext = ""
+    for e in (".do", ".jsp", ".action"):
+        if name.lower().endswith(e):
+            orig_ext = e
+            name = name[:-len(e)]
+            break
+    if not name:
+        return []
+    head = url[:len(url) - len(name) - len(orig_ext)]
+    low = name.lower()
+    out = []
+    # 后缀也得两种都试：/hbtm/report/ 下的是 xxx.do，
+    # /ttzaiku/ 下的导出偏偏没有后缀（downloadzaiku）。
+    sufs = [orig_ext or ".do"]
+    if not orig_ext:
+        sufs.append("")
+
+    def add(judge_name, dl_name):
+        for suf in sufs:
+            pair = ((head + judge_name + suf) if judge_name else None,
+                    head + dl_name + suf)
+            if pair[1] != url and pair not in out:
+                out.append(pair)
+
+    if low.startswith("get") and len(name) > 3:
+        core = name[3:]
+        core = core[:1].upper() + core[1:]
+        add("judgeDownloadGet" + core, "downLoadGet" + core)
+        add("judgeDownloadGet" + core, "downloadGet" + core)
+        add("judgeDownload" + core, "download" + core)
+    elif low.startswith("query") and len(name) > 5:
+        add(None, "download" + name[5:])
+    return out
+
+
+def _download_params(item, now=None):
+    """导出接口要的参数 = 查数据那套参数去掉翻页键。
+
+    实测：滞库查询是 page/limit/daycount/devcode，导出只要
+    ``daycount=30&devcode=10``；在库那几项导出只要 ``lx=8``。
+    """
+    try:
+        body = body_obj(item, now)
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        return {}
+    body = dict(body)
+    pg = item.get("paging") or {}
+    for k in (pg.get("start_key"), pg.get("limit_key"), "page", "limit"):
+        if k:
+            body.pop(str(k), None)
+    return {k: v for k, v in body.items() if not isinstance(v, (dict, list))}
+
+
+def _judge_download(item, judge_url, params, now=None, log=None):
+    """网页上点「导出」前先发的那个 judge 请求（回 {"code":"0"}）。
+
+    照抄这一步：有的系统不先 judge 就不生成文件（生成出来是空的）。
+    它自己失败不影响后面真正下载，所以这里**永不抛异常**。
+    """
+    try:
+        res = request_once(dict(item, url=judge_url, method="POST",
+                                body_mode="form"), body=dict(params or {}),
+                           now=now, raw_mode=True)
+    except FetchError as e:
+        if log:
+            log(f"  · 预热请求 {os.path.basename(judge_url)} 没通"
+                f"（{str(e).splitlines()[0][:50]}），直接试着下载")
+        return None
+    raw = res.get("raw") or b""
+    try:
+        obj = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        return None
+    if isinstance(obj, dict):
+        msg = str(obj.get("msg") or "").strip()
+        code = str(obj.get("code") if obj.get("code") is not None else "").strip()
+        if log and code not in ("", "0") and msg:
+            log(f"  · 服务端预热回了「{msg}」")
+        return msg
+    return None
+
+
+def download_item(item, save_dir="", now=None, log=None):
+    """文件模式：请求一次，把响应当表格文件存下来（不翻页、不解析）。
+
+    返回结构和 run_item 一样，多带 file_mode / bytes / ext，
+    上层日志据此说「多少 MB」而不是「多少行」。
+    """
+    item = norm_item(item)
+    log = log or (lambda *a, **k: None)
+    got = {"name": item["name"], "ok": False, "path": "", "rows": 0,
+           "cols": 0, "total": None, "pages": 1, "error": "", "note": "",
+           "diag": "", "incomplete": False, "file_mode": True, "bytes": 0,
+           "ext": "", "url_fix": ""}
+    params = _download_params(item, now)
+    own = str(item.get("url") or "")
+    # 用户填的已经是导出地址（名字里有 download）→ 直接按导出发：POST 表单 + 去掉翻页键
+    plans = []
+    if "download" in own.lower():
+        plans.append((None, own))
+    else:
+        plans.append((None, own))       # 先按原样试一次（万一他填的就是导出地址）
+        plans += _download_plan(item)
+    res = None
+    url_used = ""
+    first_err = None
+    tried = []
+    judged = set()
+    for judge_url, dl_url in plans:
+        if judge_url and judge_url not in judged:
+            # 同一页面的几种导出写法共用同一个 judge，只发一次就够
+            judged.add(judge_url)
+            _judge_download(item, judge_url, params, now, log)
+        if "download" in dl_url.lower() or judge_url:
+            it2 = dict(item, url=dl_url, method="POST", body_mode="form")
+            body_arg = params
+        else:
+            it2, body_arg = dict(item, url=dl_url), None
+        try:
+            r = request_once(it2, body=body_arg, now=now, raw_mode=True)
+        except FetchError as e:
+            tried.append(dl_url)
+            if first_err is None:
+                first_err = e
+            continue
+        if not (r.get("raw") or b""):
+            tried.append(dl_url)
+            continue
+        res, url_used = r, dl_url
+        break
+    if res is None:
+        path = save_diag(item, text=getattr(first_err, "text", ""),
+                         status=getattr(first_err, "status", None),
+                         error=str(first_err or "下载失败"), kind="下载失败")
+        got["error"] = (str(first_err) if first_err else
+                        "导出接口回的是 0 字节（没有任何内容）："
+                        "检查地址、参数，或者接口是不是要求先 POST 表单") + (
+            ("\n（另外还试过这些导出地址，都没给文件：\n  " +
+             "\n  ".join(tried[1:] or tried)) if len(tried) > 1 else "") + (
+            "\n" + diag_line(path) if path else "")
+        got["diag"] = path
+        return got
+    if url_used and url_used != own:
+        got["url_fix"] = url_used
+        _add_note(got, f"原来的地址回的不是文件，已自动改用导出接口 "
+                       f"{os.path.basename(url_used)}（点一次保存就定下来了）")
+    raw = res.get("raw") or b""
+    if not raw:
+        got["error"] = ("导出接口回了 0 字节。检查一下地址和参数："
+                        "网页上点「导出」时那条请求带了哪些查询参数，这里就要带")
+        return got
+    ext, cd_name = _guess_ext(raw, res.get("headers") or {})
+    if not ext:
+        path = save_diag(item, text=raw[:2000].decode("utf-8", "replace"),
+                         error="认不出文件类型", kind="下载失败")
+        got["diag"] = path
+        got["error"] = (
+            f"下载回来 {len(raw) / 1024:.0f} KB，但认不出是什么文件"
+            f"（名称 {cd_name or '无'}，Content-Type "
+            f"{_resp_header(res.get('headers'), 'content-type') or '无'}）。\n"
+            "→ 网页上点「导出」后，F12 里看那条请求的「响应」标签："
+            "如果显示的是 JSON/网页，说明地址还是查数据的接口"
+            + ("\n" + diag_line(path) if path else ""))
+        return got
+    if ext == ".zip":
+        return _unpack_zip_item(item, raw, save_dir, now, got, log)
+
+    d = out_dir(save_dir, item, now)
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, _name_stem(item, now) + ext)
+    try:
+        with open(path, "wb") as f:
+            f.write(raw)
+    except Exception as e:
+        got["error"] = f"文件下载回来了，但存不进 {path}：{e}"
+        return got
+    got.update({"ok": True, "path": path, "bytes": len(raw), "ext": ext})
+    if ext != ".xlsx":
+        _add_note(got, f"下载的是 {ext}：① 的「文件通配」要能匹配它"
+                        f"（现在多半只写了 *.xlsx）")
+    if cd_name and os.path.splitext(cd_name)[1].lower() not in ("", ext):
+        _add_note(got, f"服务端给的名字是 {cd_name}，已按本项「输出文件名」改名")
+    return got
+
+
+def _unpack_zip_item(item, raw, save_dir, now, got, log=None):
+    """导出回来是压缩包：里面有且只有一张表就解出来、改名存好。
+
+    网页导出常见两种：直接给 xlsx，或打成一个 zip（有时还带密码）。
+    带密码的包这里解不开，但文件照样留着，并说清该怎么配。
+    """
+    import io as _io
+    import zipfile
+    d = out_dir(save_dir, item, now)
+    os.makedirs(d, exist_ok=True)
+    stem = _name_stem(item, now)
+    zpath = os.path.join(d, stem + ".zip")
+    try:
+        with open(zpath, "wb") as f:
+            f.write(raw)
+    except Exception as e:
+        got["error"] = f"压缩包存不进 {zpath}：{e}"
+        return got
+    members = _zip_members(raw)
+    tables = [n for n in members
+              if n.lower().endswith((".xlsx", ".xlsm", ".xls", ".csv"))]
+    if len(tables) != 1:
+        got["error"] = (
+            f"下载回来是个压缩包（{len(members)} 个文件，其中表格 "
+            f"{len(tables)} 个" + (f"：{'、'.join(tables[:5])}" if tables else "")
+            + f"），不知道该用哪一个。\n压缩包已存：{zpath}\n"
+            "→ 要么在 ① 里用「压缩包」方式（能填密码、能按名字挑），"
+            "要么在网页上换个「导出为 Excel」的入口")
+        return got
+    try:
+        with zipfile.ZipFile(_io.BytesIO(raw)) as z:
+            data = z.read(tables[0])
+    except RuntimeError as e:
+        got["error"] = (
+            f"压缩包是加密的（{e}）：程序这边解不开。\n压缩包已存：{zpath}\n"
+            "→ 在 ① 里把来源改成「压缩包」并填密码，或者网页上换成"
+            "不加密的导出")
+        return got
+    except Exception as e:
+        got["error"] = f"解压缩包失败：{e}\n压缩包已存：{zpath}"
+        return got
+    ext = os.path.splitext(tables[0])[1].lower()
+    path = os.path.join(d, stem + ext)
+    try:
+        with open(path, "wb") as f:
+            f.write(data)
+    except Exception as e:
+        got["error"] = f"表格存不进 {path}：{e}"
+        return got
+    got.update({"ok": True, "path": path, "bytes": len(data), "ext": ext})
+    _add_note(got, f"下载的是压缩包，已取出里面的 {tables[0]} 并改名为 "
+                   f"{os.path.basename(path)}")
+    return got
+
+
+def probe_download(item, now=None):
+    """试抓（文件模式）：真下一次并存盘，让用户直接看到文件。"""
+    got = download_item(norm_item(item), "", now)
+    if not got.get("ok"):
+        raise FetchError(got.get("error") or "下载失败")
+    mb = (got.get("bytes") or 0) / 1024 / 1024
+    return {"file_mode": True, "path": got["path"], "bytes": got["bytes"],
+            "ext": got["ext"], "rows": 0, "cols": 0, "headers": [],
+            "sample": [], "total": None, "pages": 1,
+            "page_note": f"{mb:.1f} MB，没翻页（一次请求拿整个文件）",
+            "note": got.get("note") or "", "url_fix": got.get("url_fix") or "",
+            "header_notes": [], "mode_fix": {}}
+
+
 def run_item(item, save_dir="", now=None, log=None):
     """跑一条抓取项：请求（必要时翻页）→ 转表格 → 落盘。返回结果 dict。
 
     不会抛异常：失败也返回 {'ok': False, 'error': ...}，
     批量跑的时候要的是「哪一项失败 + 为什么」，而不是整批中断。
+
+    ``resp_mode="file"`` 的项走另一条路：一次请求拿整个文件，
+    翻页 / 解析 JSON / 自己写 xlsx 全部跳过（见 download_item）。
     """
     item = norm_item(item)
+    if item.get("resp_mode") == "file":
+        return download_item(item, save_dir, now, log)
     got = {"name": item["name"], "ok": False, "path": "",
            "rows": 0, "cols": 0, "total": None, "pages": 0,
            "error": "", "note": "", "diag": "", "incomplete": False}
@@ -1936,6 +2386,13 @@ def run_batch(cfg, log=print, now=None):
         if r["ok"]:
             out["done"] += 1
             out["paths"].append(r["path"])
+            if r.get("file_mode"):
+                mb = (r.get("bytes") or 0) / 1024 / 1024
+                log(f"{label} ✔ {os.path.basename(r['path'])}：{mb:.1f} MB"
+                    f"（文件下载，不翻页）")
+                if r.get("note"):
+                    log(f"{label} 提示：{r['note']}")
+                continue
             total = r["total"]
             extra = f"（接口说共 {total} 条）" if total not in (None, "") else ""
             log(f"{label} ✔ {os.path.basename(r['path'])}："
