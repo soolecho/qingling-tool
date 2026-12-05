@@ -11512,14 +11512,16 @@ class MainWindow(QMainWindow):
                 continue
             u = str(it.get("url") or "")
             if host and host in u.lower():
-                self._fetch_items[i]["site_session"] = base
+                # 存 host 这种写法（不带 http://）：下拉里列的就是它，
+                # 重开界面能直接对上，不会变成一条「手敲的自定义值」。
+                self._fetch_items[i]["site_session"] = host
                 hit.append(it.get("name") or f"第 {i + 1} 项")
         if hit:
             self._fill_fetch_table(self._fetch_sel)
             if hasattr(self, "_persist_fetch"):
                 self._persist_fetch()
             self._log("  ↔ 这些抓取项的「站点会话」原本空着，已补成 "
-                      f"{base}：{'、'.join(hit)}（否则请求不带 Cookie）")
+                      f"{host}：{'、'.join(hit)}（否则请求不带 Cookie）")
 
     def _on_worker_failed(self, tb_text, alert_on_fail=False):
         # 点「停止」也是从这里出来（RunCancelled），但它不是错误：

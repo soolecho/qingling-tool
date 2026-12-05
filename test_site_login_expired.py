@@ -157,7 +157,7 @@ def main():
             # 抓取项原本没选站点：登录成功要顺手补上，否则请求还是不带 Cookie
             check("顺手把站点补进抓取项",
                   win._fetch_items[0].get("site_session")
-                  == "http://report.example.com:8999",
+                  == "report.example.com:8999",
                   repr(win._fetch_items[0].get("site_session")))
 
             # ---- 3b 普通失败不弹
