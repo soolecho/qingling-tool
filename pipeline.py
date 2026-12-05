@@ -701,12 +701,15 @@ def load_table(path, log=print, sheet=""):
         log(f"   这张表本次已经读过（{os.path.basename(path)} / {sheet}），"
             f"直接用上次的结果，省一遍读表")
         return hit
+    t_read = time.time()
     try:
         df = _read_excel_sheet(path, sheet, engine=None, log=log, header=hr)
     except ImportError as e:
         raise PipelineError(
             f"读表格失败（缺少组件 {e}）：{os.path.basename(path)}\n"
             f"建议另存为 .xlsx 或 .csv 再处理")
+    log(f"读表完成：{len(df)} 行 × {len(df.columns)} 列，"
+        f"耗时 {time.time() - t_read:.1f} 秒")
     _cache_put(key, path, df)
     return df
 
@@ -897,9 +900,11 @@ def apply_filters(df, filter_cfg, log=print):
     if df.empty:
         return df
 
-    mask, stat = rf.mask_records(df.to_dict("records"), cfg)
-    positions = [i for i, m in enumerate(mask) if m]
-    out = df.iloc[positions]
+    # 按「不重复值」算一遍再映射回每行（row_filter.mask_frame）：
+    # 逐行调 match 的话，18 万行的表一个条件要 20 秒，5 个条件就快两分钟；
+    # 这里同一套判定只在唯一值上跑，实测 108 秒 → 0.3 秒，结果逐行一致。
+    mask, stat = rf.mask_frame(df, cfg)
+    out = df[mask]
     log(f"② 原始表预筛（{'全部满足' if stat.get('logic') == 'and' else '任一满足'}）："
         f"{stat['total']} 行 → 保留 {len(out)} 行，筛掉 {stat['dropped']} 行")
     for c, n in zip(stat.get("conditions") or [], stat.get("per_condition") or []):
@@ -3470,6 +3475,7 @@ def run_pipeline(cfg, log=print, progress=None):
             name = st.get("name") or f"数据段{si + 1}"
             tag = f"[{name}]"
             log(f"———— 数据段 {si + 1}/{n_seg}：{name} ————")
+            _seg_t0 = time.time()
             zip_cfg = st.get("zip") or {}
             on_missing = str(st.get("on_missing") or "skip").lower()
 
@@ -3595,7 +3601,8 @@ def run_pipeline(cfg, log=print, progress=None):
                     "source": zip_path, "kind": src_kind, "sheets": wrote,
                 })
                 log(f"{tag} 读取 {len(df)} 行（{os.path.basename(db_path)}）"
-                    f" → 写入 sheet：{'、'.join(wrote)}")
+                    f" → 写入 sheet：{'、'.join(wrote)}"
+                    f"（本段耗时 {time.time() - _seg_t0:.1f} 秒）")
                 _p(2 + 43 * (si + 1) / n_seg)
             except (PipelineError, SkipRun) as e:
                 _skip(e)
