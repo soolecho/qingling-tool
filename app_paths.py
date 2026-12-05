@@ -9,6 +9,15 @@
 import os
 import sys
 
+# 软件显示名 —— 标题栏 / 系统托盘 / 安装包 / 程序属性都读这一个常量，
+# 以后改名只动这里（安装包的 issuer 名字在 iss 的 MyAppName 里，那是
+# 编译期常量，Python 读不到，改的时候两处一起改）。
+#
+# exe 文件名**故意**还叫「自动推送.exe」：安装器升级时的 --quit、start.bat、
+# 老版本替换逻辑都指着这个名字，跟着改会平白多出一个 exe。
+APP_NAME = "自动推送 by春风予Lu"
+APP_NAME_SHORT = "自动推送"
+
 
 def is_frozen():
     """是否运行在打包后的 exe 里。"""

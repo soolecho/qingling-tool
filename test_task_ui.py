@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PyQt6.QtCore import QTime
 from PyQt6.QtWidgets import QApplication
 
+import app_paths
 import main as app_main
 import task_store
 import scheduler
@@ -55,6 +56,13 @@ def main():
     print("1) 启动加载")
     check("窗口标题带任务名",
           task_store.task_name(w.task_path) in w.windowTitle(), w.windowTitle())
+    # 署名是产品的一部分（用户要求「软件名加上 by春风予Lu」），改名只改
+    # app_paths.APP_NAME 一处，标题和托盘必须跟着变
+    check("窗口标题带软件名（含署名）",
+          app_paths.APP_NAME in w.windowTitle(), w.windowTitle())
+    check("托盘提示带署名",
+          "by春风予Lu" in app_main.MainWindow.TRAY_TIP,
+          app_main.MainWindow.TRAY_TIP)
     check("任务下拉已填充", w.cmb_task.count() == len(files), w.cmb_task.count())
     check("当前任务在下拉中选中", w.cmb_task.currentData() == w.task_path,
           w.cmb_task.currentData())

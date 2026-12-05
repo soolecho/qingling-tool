@@ -541,7 +541,7 @@ class LockDialog(QDialog):
 
     def __init__(self, hint="", parent=None):
         super().__init__(parent)
-        self.setWindowTitle("自动推送 — 程序锁")
+        self.setWindowTitle(f"{app_paths.APP_NAME} — 程序锁")
         self.setWindowIcon(app_icon())
         self.setWindowFlags(self.windowFlags()
                             | Qt.WindowType.WindowStaysOnTopHint)
@@ -726,7 +726,7 @@ class TaskPicker(QDialog):
 
     def __init__(self, current=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("选择任务 — 自动推送")
+        self.setWindowTitle(f"选择任务 — {app_paths.APP_NAME}")
         self.setWindowIcon(app_icon())
         self.resize(780, 420)
         self._path = ""
@@ -2032,7 +2032,7 @@ class MigrateDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self, task_path=None):
         super().__init__()
-        self.setWindowTitle("自动推送")
+        self.setWindowTitle(app_paths.APP_NAME)
         self.setWindowIcon(app_icon())
         # 初始尺寸跟着屏幕走：小屏别超出桌面，大屏尽量把地方让给编辑区
         # （界面从三栏改成「导航 + 一整块编辑区」之后，宽一点体验差别很明显）
@@ -2810,7 +2810,8 @@ class MainWindow(QMainWindow):
                 f"{flag}</span>")
         name = task_store.task_name(self.task_path) if self.task_path else ""
         self.setWindowTitle(
-            f"自动推送 — {name}{flag}" if name else "自动推送")
+            f"{app_paths.APP_NAME} — {name}{flag}" if name
+            else app_paths.APP_NAME)
 
     # ---------------- 任务管理按钮
 
@@ -9651,7 +9652,7 @@ class MainWindow(QMainWindow):
 
     # ---------------- 系统托盘 / 执行结果通知
 
-    TRAY_TIP = "自动推送"
+    TRAY_TIP = app_paths.APP_NAME
 
     def _init_tray(self):
         """任务栏（系统托盘）图标：气泡通知 + 右键菜单。"""
