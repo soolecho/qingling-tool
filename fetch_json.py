@@ -1336,7 +1336,7 @@ def preview(item, now=None):
 # ------------------------------------------------------------------ 发请求
 
 def request_once(item, now=None, timeout=None, body=None, headers=None,
-                 _retried=False, raw_mode=False):
+                 _retried=False, raw_mode=False, allow_json=False):
     """发一次请求，返回 dict：{'payload':..., 'text':..., 'status':...}
 
     body / headers 传了就用传进来的（翻页时要改 start），
@@ -1425,7 +1425,8 @@ def request_once(item, now=None, timeout=None, body=None, headers=None,
                          text=text, status=resp.status_code)
     if raw_mode:
         return _raw_result(item, resp, site=site, _retried=_retried, now=now,
-                           to=to, body=body, headers=headers)
+                           to=to, body=body, headers=headers,
+                           allow_json=allow_json)
     payload = json_report.load(text)
     if not payload:
         if _is_html(text) and site and not _retried:
@@ -1447,7 +1448,7 @@ def request_once(item, now=None, timeout=None, body=None, headers=None,
 
 
 def _raw_result(item, resp, site="", _retried=False, now=None, to=None,
-                body=None, headers=None):
+                body=None, headers=None, allow_json=False):
     """``raw_mode`` 的收尾：网页/会话失效要续票重试，其余原样交回 bytes。"""
     raw = resp.content or b""
     low = raw[:600].lower()
@@ -1472,6 +1473,11 @@ def _raw_result(item, resp, site="", _retried=False, now=None, to=None,
                 return request_once(item, now=now, timeout=to, body=body,
                                     headers=headers, _retried=True,
                                     raw_mode=True)
+            if allow_json:
+                # judge 预热请求本来就回 JSON（{"code":"0","msg":"开始下载"}），
+                # 这里不能当「不是文件」报错
+                return {"payload": payload, "text": "", "status": resp.status_code,
+                        "raw": raw, "headers": dict(getattr(resp, "headers", {}) or {})}
             msg = str(payload.get("msg") or payload.get("message")
                       or "").strip()
             txt = json.dumps(payload, ensure_ascii=False)
@@ -1931,6 +1937,14 @@ def _name_stem(item, now=None):
     return stem if ext.lower() in _FILE_EXTS else name
 
 
+def size_text(n):
+    """字节数 → 人看的大小（不足 1 MB 用 KB，别写成 0.0 MB）。"""
+    n = float(n or 0)
+    if n >= 1024 * 1024:
+        return f"{n / 1024 / 1024:.1f} MB"
+    return f"{max(1, int(round(n / 1024)))} KB"
+
+
 def _add_note(got, text):
     """往 note 后面追加一句（已经有的提示别丢）。"""
     if not text:
@@ -2022,7 +2036,7 @@ def _judge_download(item, judge_url, params, now=None, log=None):
     try:
         res = request_once(dict(item, url=judge_url, method="POST",
                                 body_mode="form"), body=dict(params or {}),
-                           now=now, raw_mode=True)
+                           now=now, raw_mode=True, allow_json=True)
     except FetchError as e:
         if log:
             log(f"  · 预热请求 {os.path.basename(judge_url)} 没通"
@@ -2205,11 +2219,11 @@ def probe_download(item, now=None):
     got = download_item(norm_item(item), "", now)
     if not got.get("ok"):
         raise FetchError(got.get("error") or "下载失败")
-    mb = (got.get("bytes") or 0) / 1024 / 1024
     return {"file_mode": True, "path": got["path"], "bytes": got["bytes"],
             "ext": got["ext"], "rows": 0, "cols": 0, "headers": [],
             "sample": [], "total": None, "pages": 1,
-            "page_note": f"{mb:.1f} MB，没翻页（一次请求拿整个文件）",
+            "page_note": f"{size_text(got.get('bytes'))}，"
+                         f"没翻页（一次请求拿整个文件）",
             "note": got.get("note") or "", "url_fix": got.get("url_fix") or "",
             "header_notes": [], "mode_fix": {}}
 
@@ -2387,9 +2401,8 @@ def run_batch(cfg, log=print, now=None):
             out["done"] += 1
             out["paths"].append(r["path"])
             if r.get("file_mode"):
-                mb = (r.get("bytes") or 0) / 1024 / 1024
-                log(f"{label} ✔ {os.path.basename(r['path'])}：{mb:.1f} MB"
-                    f"（文件下载，不翻页）")
+                log(f"{label} ✔ {os.path.basename(r['path'])}："
+                    f"{size_text(r.get('bytes'))}（文件下载，不翻页）")
                 if r.get("note"):
                     log(f"{label} 提示：{r['note']}")
                 continue

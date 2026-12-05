@@ -8877,9 +8877,9 @@ class MainWindow(QMainWindow):
         r = res or {}
         if r.get("file_mode"):
             # 文件下载模式：试抓就是真下一次，所以这里只说「下了多大、存哪了」
-            mb = (r.get("bytes") or 0) / 1024 / 1024
+            size = fetch_json.size_text(r.get("bytes"))
             self._log(f"✔ 下载成功：{os.path.basename(str(r.get('path') or ''))}"
-                      f"（{mb:.1f} MB）")
+                      f"（{size}）")
             self._log(f"  已存到：{r.get('path')}")
             if r.get("page_note"):
                 self._log("  " + str(r["page_note"]))
@@ -8891,7 +8891,7 @@ class MainWindow(QMainWindow):
                 self._log("  ↔ 地址已改成导出接口并存进任务配置")
             if r.get("note"):
                 self._log("  ⚠ " + str(r["note"]))
-            self._fetch_last[self._fetch_sel] = f"✔ {mb:.1f} MB"
+            self._fetch_last[self._fetch_sel] = f"✔ {size}"
             self._fill_fetch_table(self._fetch_sel)
             return
         pages = int(r.get("pages") or 1)
