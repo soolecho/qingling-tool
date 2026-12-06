@@ -53,7 +53,10 @@ rem chain -- .github/workflows/build.yml sets NUITKA_NO_CCACHE=1 for that.
 if defined NUITKA_NO_CCACHE set NUITKA_CACHE_FLAG=--disable-cache=ccache
 if not defined CCACHE_DIR set CCACHE_DIR=%LOCALAPPDATA%\ccache-nuitka
 
-python -m nuitka --standalone --enable-plugin=pyqt6 --mingw64 --assume-yes-for-downloads --windows-console-mode=attach --windows-icon-from-ico=assets\qingling.ico --include-data-files=assets\qingling-icon.png=assets\qingling-icon.png --windows-company-name="ZongDiao" --copyright="by春风予Lu" --windows-product-name="自动推送 by春风予Lu" --windows-file-description="自动推送 by春风予Lu - 定时生成通报表并推送企微/明道云" --windows-file-version=1.0.13.0 --windows-product-version=1.0.13.0 --jobs=4 %NUITKA_CACHE_FLAG% --output-dir=dist --output-filename=qingling-tool.exe --include-package=win32com --include-package=python_calamine main.py
+rem Nuitka 那条长命令行挪进 build_exe.py：版权/产品名/说明是中文，
+rem 写在 bat 里靠控制台代码页解码，CI（en-US, CP437）上会变成乱码塞进
+rem exe 属性。py 里拼 argv 走 UTF-16，跟代码页无关。版本号读 iss。
+python build_exe.py
 if errorlevel 1 goto fail
 
 echo.
