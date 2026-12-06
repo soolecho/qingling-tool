@@ -2441,13 +2441,22 @@ def run_batch(cfg, log=print, now=None):
 
 
 def fail_text(batch):
-    """抓取失败的一句话摘要（进日志尾巴 / 微信失败提醒）。"""
+    """抓取失败的一句话摘要（进日志尾巴 / 微信失败提醒）。
+
+    只列前 6 条：10 个表全挂时（最常见的就是会话过期）原样列 10 遍
+    只会把日志刷满，真正有用的第一行反而被挤跑。省掉的那几个用一行
+    说明代替，完整清单在每项自己的诊断文件里。
+    """
     b = batch or {}
     errs = [str(e) for e in (b.get("errors") or [])]
     if not errs:
         return ""
     head = f"抓取失败 {b.get('failed', len(errs))} 个表"
-    return head + "：\n" + "\n".join("· " + e for e in errs[:6])
+    body = "\n".join("· " + e for e in errs[:6])
+    more = len(errs) - 6
+    if more > 0:
+        body += f"\n· …还有 {more} 个没列（原因多半相同，完整报错在各表的诊断文件里）"
+    return head + "：\n" + body
 
 
 def all_errors_text(batch):

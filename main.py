@@ -9002,6 +9002,7 @@ class MainWindow(QMainWindow):
         self._fetch_last[self._fetch_sel] = "✘ " + short[:40]
         self._fill_fetch_table(self._fetch_sel)
         # 登录态过期就别让用户自己去 ⑩ 那边摸：直接弹登录框，登完自动重抓
+        self._pending_fetch_err = ""     # 试抓的报错已经全在 msg 里了
         if self._maybe_site_login(str(msg or "")):
             return
         # 只有「请求头本身配错了」才推「修好请求头」；
@@ -9079,6 +9080,8 @@ class MainWindow(QMainWindow):
 
     def _on_fetch_all_ok(self, batch):
         b = batch or {}
+        # 这一批的失败原因下面自己拼（全部项），别混进上次运行留下的
+        self._pending_fetch_err = ""
         idx = self._name_index()
         for r in (b.get("items") or []):
             i = idx.get(str(r.get("name") or ""))
@@ -9114,6 +9117,7 @@ class MainWindow(QMainWindow):
         last = str(msg or "").strip().splitlines()
         self._log("✘ 抓取出错：" + (last[-1] if last else "未知错误"))
         # 整批抛异常（比如建会话时就炸了）同样弹登录框
+        self._pending_fetch_err = ""
         self._maybe_site_login(str(msg or ""))
 
     def _check_fetch_dups(self):
@@ -10583,6 +10587,7 @@ class MainWindow(QMainWindow):
         点了停止就把异常抛出去（RunCancelled），不会继续跑下一轮。
         """
         self._pending_url_fix = []       # 本次运行猜中的导出地址，跑完再落盘
+        self._pending_fetch_err = ""     # 本次抓取的全部失败原因（判登录过期用）
         pol = retry_policy.plan(cfg)
 
         def _check():
@@ -10658,11 +10663,13 @@ class MainWindow(QMainWindow):
                                                if g not in cur]
             if not batch["ok"]:
                 if (cfg.get("fetch") or {}).get("fail_task", True):
-                    # 带上全部失败原因：上层据此判「要不要弹站点登录框」，
-                    # 只看前 6 条会把排后面的会话过期漏掉
+                    # 全量失败清单单独存一份：判「要不要弹站点登录框」时要用它
+                    # （fail_text 只挑前 6 条，会话过期那条可能排第 7）。
+                    # 但异常消息里只带 fail_text —— 10 个表全挂时把 10 条原文
+                    # 在日志里重复列两遍纯属噪音。
+                    self._pending_fetch_err = fetch_json.all_errors_text(batch)
                     raise PipelineError(
-                        "抓取失败：" + fetch_json.fail_text(batch) + "\n"
-                        + fetch_json.all_errors_text(batch))
+                        "抓取失败：" + fetch_json.fail_text(batch))
                 log("⚠ 有表没抓到，但没勾「失败算任务失败」→ 用 ① 里已有文件继续")
             # 刚下下来的文件 mtime 就是现在，别被「太新先跳过」挡在门外
             c["zip"]["min_age_sec"] = 0
@@ -11487,6 +11494,11 @@ class MainWindow(QMainWindow):
 
     def _need_site_login(self, text):
         t = str(text or "")
+        # 抓取那一路的完整失败清单（见 _run_with_fetch）：异常消息里只放了
+        # 前 6 条，光看它可能漏掉排在后面的会话过期
+        extra = str(getattr(self, "_pending_fetch_err", "") or "")
+        if extra:
+            t = t + "\n" + extra
         if not t:
             return False
         try:

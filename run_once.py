@@ -248,9 +248,10 @@ def main(argv=None):
             b = fetch_json.run_batch(cfg, log=log)
             if not b["ok"]:
                 if (cfg.get("fetch") or {}).get("fail_task", True):
+                    # 定时任务弹不出登录框，只列前 6 条够了；真的要动手时
+                    # 去软件里点一次「站点登录」。完整清单在各表诊断文件里。
                     raise PipelineError(
-                        "抓取失败：" + fetch_json.fail_text(b) + "\n"
-                        + fetch_json.all_errors_text(b))
+                        "抓取失败：" + fetch_json.fail_text(b))
                 log("⚠ 有表没抓到，但没勾「失败算任务失败」→ 用已有文件继续")
             # 刚下下来的文件 mtime 就是现在，别被「太新先跳过」挡在门外
             cfg["zip"] = dict(cfg.get("zip") or {})

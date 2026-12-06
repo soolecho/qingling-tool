@@ -198,7 +198,42 @@ def main():
             app.processEvents()
             check("整批抛异常也弹登录框", len(popped) == 1, str(popped))
 
-            # ---- 3e 连弹 2 次后放弃，别死循环
+            # ---- 3e 「开始处理」：异常消息只留前 6 条（不再把 10 条重复
+            #         列两遍），第 7 条才是过期 → 靠 _pending_fetch_err 仍判得出
+            import fetch_json as FJ
+            import pipeline as PL
+            real_batch = FJ.run_batch
+            dead = DEAD["site_login 大票根过期"]
+            FJ.run_batch = lambda *a, **k: {
+                "ok": False, "failed": 7, "done": 0, "save_dir": tmp,
+                "items": [{"ok": False, "name": f"表{i + 1}",
+                           "error": ("文件不存在" if i < 6 else dead)}
+                          for i in range(7)],
+                "errors": ["文件不存在"] * 6 + [dead],
+                "paths": [], "incomplete": []}
+            win._pending_fetch_err = ""
+            try:
+                win._run_with_fetch({"fetch": {"fail_task": True}},
+                                    lambda s: None, lambda p: None, True)
+                check("抓取全失败要抛 PipelineError", False, "没抛")
+            except PL.PipelineError as e:
+                msg = str(e)
+                check("异常消息里不再重复列 10 条（过期那条不在里面）",
+                      "大票根过期" not in msg, msg[:80])
+                check("但提一句还有几个没列", "还有 1 个没列" in msg, msg[-80:])
+                check("全量清单另存一份给判据用",
+                      "大票根过期" in (win._pending_fetch_err or ""),
+                      (win._pending_fetch_err or "")[:60])
+                check("合并后仍判得出会话过期", win._need_site_login(msg),
+                      msg[:60])
+                check("定时任务那条路同样不重复列全（run_once 已改成只留摘要）",
+                      "还有" in FJ.fail_text({"failed": 7, "errors": ["x"] * 7}),
+                      FJ.fail_text({"failed": 7, "errors": ["x"] * 7}))
+            finally:
+                FJ.run_batch = real_batch
+                win._pending_fetch_err = ""
+
+            # ---- 3f 连弹 2 次后放弃，别死循环
             popped.clear()
             FakeDlg.accept = False
             win._site_login_tries = 2
