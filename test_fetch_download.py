@@ -227,6 +227,18 @@ def run():
     check("原来的地址回的不是文件" in (r.get("note") or ""),
           "提示里说明换过地址", r.get("note"))
 
+    print("11b) 原地址挂着查询参数（有的系统带 token）→ 改写时别丢")
+    CFG.update(mode="json_then_dl", hits=0, paths=[])
+    r = fetch_json.run_item(
+        item_for(port, name="滞库30天",
+                 path="/getTTBuissnessInfo?token=abc123"), tmp, NOW,
+        log=lambda *a: None)
+    check(r["ok"], "带参数的地址也能猜到导出接口", r.get("error"))
+    check((r.get("url_fix") or "").endswith("?token=abc123"),
+          "url_fix 保留了原查询参数", r.get("url_fix"))
+    check("downloadgetttbuissnessinfo.do" in (r.get("url_fix") or "").lower(),
+          "换成了导出接口", r.get("url_fix"))
+
     print("12) 导出地址推导要和 HAR 里实测的一致")
     def plan(url):
         it = fetch_json.norm_item({

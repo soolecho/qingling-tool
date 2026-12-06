@@ -8339,6 +8339,44 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self._log(f"  ⚠ 配置落盘失败：{e}")
 
+    def _apply_pending_url_fix(self):
+        """把「抓取时猜中的导出地址」写回界面并落盘（主线程调用）。
+
+        文件下载模式下，如果用户填的还是**查数据**那个地址（回的是 HTML 或
+        JSON），程序会自己推出导出接口试出来。不存下来的话下次运行还得再
+        猜一遍（多一次无效请求 + 一次 judge 预热）；而且日志写着「存进配置」
+        却没存，等于骗人。
+        """
+        fixes = getattr(self, "_pending_url_fix", None) or []
+        self._pending_url_fix = []
+        if not fixes or not getattr(self, "ed_fetch_url", None):
+            return
+        # 先把手上的界面改动刷进 _fetch_items，免得下面被反向覆盖
+        try:
+            self._fetch_sync_detail()
+        except Exception:
+            pass
+        hit = []
+        for name, new_url in fixes:
+            if not new_url:
+                continue
+            for i, raw in enumerate(self._fetch_items or []):
+                it = fetch_json.norm_item(raw)
+                if str(it.get("name") or "") != name:
+                    continue
+                if str(it.get("url") or "") == new_url:
+                    break           # 之前就存过了，不用再改
+                self._fetch_items[i]["url"] = new_url
+                hit.append(name)
+                break
+        if not hit:
+            return
+        self._fill_fetch_table(self._fetch_sel)
+        self._log("  ↔ 这些抓取项的地址已改成导出接口（直接下整个文件）："
+                  + "、".join(f"「{x}」" for x in hit)
+                  + "，下次直接用这条，不用再猜")
+        self._persist_fetch()
+
     def _on_fetch_import_template(self):
         """导入一份请求模板文件（.json/.txt），替换当前这项的请求体。
 
@@ -9027,14 +9065,39 @@ class MainWindow(QMainWindow):
         self._fetch_worker = w
         w.start()
 
+    def _name_index(self):
+        """抓取项名 → 在 _fetch_items 里的下标。
+
+        run_batch 返回的顺序是 **启用中的项**，和全部项目的下标不对应
+        （中间可能有没勾启用的），所以结果一律按名字对回来。
+        """
+        out = {}
+        for i, raw in enumerate(self._fetch_items or []):
+            n = str(fetch_json.norm_item(raw).get("name") or "")
+            out.setdefault(n, i)          # 重名取最左，和别处口径一致
+        return out
+
     def _on_fetch_all_ok(self, batch):
         b = batch or {}
-        for i, r in enumerate(b.get("items") or []):
+        idx = self._name_index()
+        for r in (b.get("items") or []):
+            i = idx.get(str(r.get("name") or ""))
+            if i is None:
+                continue
             if r.get("ok"):
-                self._fetch_last[i] = f"✔ {r['rows']} 行 × {r['cols']} 列"
+                self._fetch_last[i] = (
+                    f"✔ {fetch_json.size_text(r.get('bytes'))}"
+                    if r.get("file_mode")
+                    else f"✔ {r['rows']} 行 × {r['cols']} 列")
             else:
                 self._fetch_last[i] = "✘ " + str(r.get("error") or "")[:40]
         self._fill_fetch_table(self._fetch_sel)
+        # 「原地址回的不是文件 → 自动改成导出接口」的地址记进配置，
+        # 和「开始处理」走同一条路（下次不用再猜）
+        self._pending_url_fix = [
+            (str(r.get("name") or ""), str(r.get("url_fix") or ""))
+            for r in (b.get("items") or []) if r.get("url_fix")]
+        self._apply_pending_url_fix()
         if b.get("ok"):
             self._log(f"✔ 抓取完成：{b.get('done')} 个表 → "
                       f"{b.get('save_dir') or '当前目录'}")
@@ -10519,6 +10582,7 @@ class MainWindow(QMainWindow):
         「现在是在等重试，不是卡死了」。每次回调都看一眼「停止」标记，
         点了停止就把异常抛出去（RunCancelled），不会继续跑下一轮。
         """
+        self._pending_url_fix = []       # 本次运行猜中的导出地址，跑完再落盘
         pol = retry_policy.plan(cfg)
 
         def _check():
@@ -10537,7 +10601,7 @@ class MainWindow(QMainWindow):
         while True:
             _check()
             try:
-                return MainWindow._run_with_fetch(cfg, glog, gprog, fetch_on)
+                return self._run_with_fetch(cfg, glog, gprog, fetch_on)
             except RunCancelled:
                 raise
             except Exception as e:
@@ -10567,18 +10631,31 @@ class MainWindow(QMainWindow):
                     raise RunCancelled("用户点了停止")
                 progress(2)
 
-    @staticmethod
-    def _run_with_fetch(cfg, log, progress, fetch_on):
+    def _run_with_fetch(self, cfg, log, progress, fetch_on):
         """⑨ 抓取 → 流水线（界面「开始处理」和定时任务走同一套）。
 
         抓取失败默认 = 任务失败（不再拿旧文件凑一份错的通报），
         这样失败提醒里能看到是哪张表没抓到。
+
+        跑在 Worker 线程里，所以这里只把「猜中的导出地址」记到
+        ``self._pending_url_fix``，真正的写界面 + 落盘交给主线程的
+        ``_apply_pending_url_fix()``（Qt 控件不能跨线程碰）。
         """
         c = dict(cfg)
         c["zip"] = dict(cfg.get("zip") or {})
         if fetch_on:
             progress(3)
             batch = fetch_json.run_batch(cfg, log=log)
+            # 「原地址回的不是文件 → 自动改成导出接口」这种，当场记下来，
+            # 跑完统一写进任务配置。不记的话每次都要重猜一遍（多一次
+            # 无效请求 + 一次 judge 预热）。
+            got_fix = [(str(r.get("name") or ""), str(r.get("url_fix") or ""))
+                       for r in (batch.get("items") or []) if r.get("url_fix")]
+            if got_fix:
+                # 重试时第 2 轮可能没有（地址已经是对的），别把第 1 轮的覆盖掉
+                cur = list(getattr(self, "_pending_url_fix", None) or [])
+                self._pending_url_fix = cur + [g for g in got_fix
+                                               if g not in cur]
             if not batch["ok"]:
                 if (cfg.get("fetch") or {}).get("fail_task", True):
                     # 带上全部失败原因：上层据此判「要不要弹站点登录框」，
@@ -10629,6 +10706,8 @@ class MainWindow(QMainWindow):
         self.progress.setValue(100)
         self._set_busy(False)
         self._awake_off()
+        # 抓取时自动推出来的导出地址，跑完写进任务配置（不然每次都重猜一遍）
+        self._apply_pending_url_fix()
         self._log(f"处理完成：{result['row_count']} 行，"
                   f"{len(result['images'])} 张截图 → {result['output_xlsx']}")
         self._save_run_log("ok")
@@ -11534,6 +11613,8 @@ class MainWindow(QMainWindow):
             self._save_run_log("stopped")
             if self._run_kind == "pipeline":
                 self._awake_off()
+                # 停止前已经确定的导出地址也存下来（下次直接命中）
+                self._apply_pending_url_fix()
             self.last_result = None
             return
         self._set_busy(False)
@@ -11542,6 +11623,9 @@ class MainWindow(QMainWindow):
         self._save_run_log("failed")
         if self._run_kind == "pipeline":
             self._awake_off()
+            # 已经猜中的导出地址先存下来：哪怕这次因为别的原因失败，
+            # 下次也不用再猜（会话过期重试时也一样受益）
+            self._apply_pending_url_fix()
             # 会话过期别甩一堆 red 字给用户：直接弹登录框，登完自动续跑
             if self._maybe_site_login(tb_text):
                 return

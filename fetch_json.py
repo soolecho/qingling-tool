@@ -2117,9 +2117,15 @@ def download_item(item, save_dir="", now=None, log=None):
         got["diag"] = path
         return got
     if url_used and url_used != own:
-        got["url_fix"] = url_used
+        fixed = url_used
+        _q = own.split("?", 1)
+        if len(_q) > 1 and "?" not in fixed:
+            # 原地址上挂的查询参数（有的系统要带 token）别在改写时丢掉
+            fixed += "?" + _q[1]
+        got["url_fix"] = fixed
         _add_note(got, f"原来的地址回的不是文件，已自动改用导出接口 "
-                       f"{os.path.basename(url_used)}（点一次保存就定下来了）")
+                       f"{os.path.basename(url_used)}（地址会记进任务配置，"
+                       "下次直接用这条）")
     raw = res.get("raw") or b""
     if not raw:
         got["error"] = ("导出接口回了 0 字节。检查一下地址和参数："
