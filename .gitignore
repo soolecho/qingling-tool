@@ -31,6 +31,15 @@ build_log_*.txt
 installer_log_*.txt
 tb_out.log
 
+# ---------- 终端流程查询（orbit/）运行态 / 产物 ----------
+orbit/orbit.db
+orbit/orbit.db-*
+orbit/orbit_settings.json
+orbit/dist/
+orbit/installer/output/
+orbit/build/
+orbit/*.build/
+
 # ---------- Python ----------
 __pycache__/
 *.py[cod]
