@@ -24,6 +24,11 @@ ISS = os.path.join(HERE, "installer", "orbit.iss")
 OUT_NAME = "orbit-tool.exe"          # ASCII 名，打完改成中文 exe 名
 TARGET_NAME = app_paths.APP_FILENAME  # 终端流程查询.exe
 
+# 绿色查询版（viewer.py）：不装、不联网、不写库，只读打开导出的 .db
+VIEWER_OUT_NAME = "orbit-viewer.exe"
+VIEWER_TARGET_NAME = "终端流程查询-查询版.exe"
+VIEWER_PRODUCT_NAME = "终端流程查询·查询版 by春风予Lu"
+
 
 def app_version(fallback="0.0.0"):
     try:
@@ -36,11 +41,23 @@ def app_version(fallback="0.0.0"):
     return fallback
 
 
-def build_cmd():
+def build_cmd(viewer=False):
     ver = app_version()
     four = ver if ver.count(".") >= 3 else ver + ".0"
     cache = (os.environ.get("NUITKA_CACHE_FLAG") or "").strip()
     jobs = (os.environ.get("NUITKA_JOBS") or "4").strip() or "4"
+    if viewer:
+        prod = VIEWER_PRODUCT_NAME
+        desc = VIEWER_PRODUCT_NAME + " - 绿色查询版"
+        out_name = VIEWER_OUT_NAME
+        out_dir = "dist_viewer"
+        script = "viewer.py"
+    else:
+        prod = app_paths.APP_NAME
+        desc = app_paths.APP_NAME + " - 查询终端设备流程记录"
+        out_name = OUT_NAME
+        out_dir = "dist"
+        script = "main.py"
     cmd = [
         sys.executable, "-m", "nuitka",
         "--standalone",
@@ -51,9 +68,9 @@ def build_cmd():
         "--windows-icon-from-ico=assets\\orbit.ico",
         "--include-data-files=assets\\orbit.png=assets\\orbit.png",
         "--windows-company-name=ZongDiao",
-        f"--copyright={app_paths.APP_NAME}",
-        f"--windows-product-name={app_paths.APP_NAME}",
-        f"--windows-file-description={app_paths.APP_NAME} - 查询终端设备流程记录",
+        f"--copyright={prod}",
+        f"--windows-product-name={prod}",
+        f"--windows-file-description={desc}",
         f"--windows-file-version={four}",
         f"--windows-product-version={four}",
         f"--jobs={jobs}",
@@ -61,9 +78,9 @@ def build_cmd():
     if cache:
         cmd.append(cache)
     cmd += [
-        "--output-dir=dist",
-        f"--output-filename={OUT_NAME}",
-        "main.py",
+        f"--output-dir={out_dir}",
+        f"--output-filename={out_name}",
+        script,
     ]
     return cmd, ver
 
@@ -84,9 +101,27 @@ def copy_qt_plugins(dist_dir):
         print("  [warn] 拷贝 Qt 插件失败：", e)
 
 
+def _find_dist_dir(name):
+    root = os.path.join(HERE, name)
+    if not os.path.isdir(root):
+        return ""
+    cands = [os.path.join(root, n) for n in sorted(os.listdir(root))
+             if n.lower().endswith(".dist")
+             and os.path.isdir(os.path.join(root, n))]
+    if not cands:
+        return ""
+    cands.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return cands[0]
+
+
 def main():
-    cmd, ver = build_cmd()
-    print(f"版本 {ver} ｜ 程序名 {app_paths.APP_NAME}")
+    viewer = "--viewer" in sys.argv[1:]
+    cmd, ver = build_cmd(viewer=viewer)
+    prod = VIEWER_PRODUCT_NAME if viewer else app_paths.APP_NAME
+    out_name = VIEWER_OUT_NAME if viewer else OUT_NAME
+    target_name = VIEWER_TARGET_NAME if viewer else TARGET_NAME
+    dist_root = os.path.join(HERE, "dist_viewer" if viewer else "dist")
+    print(f"版本 {ver} ｜ 程序名 {prod}")
     print("命令行：")
     print("  " + " ".join(c for c in cmd))
     print()
@@ -94,9 +129,12 @@ def main():
     if rc != 0:
         print(f"Build FAILED（Nuitka 退出码 {rc}）")
         return rc
-    dist_dir = os.path.join(HERE, "dist", "main.dist")
-    src = os.path.join(dist_dir, OUT_NAME)
-    dst = os.path.join(dist_dir, TARGET_NAME)
+    dist_dir = _find_dist_dir("dist_viewer" if viewer else "dist")
+    if not dist_dir:
+        print(f"  [warn] 没在 {dist_root} 下找到 *.dist 产物目录")
+        dist_dir = os.path.join(dist_root, "main.dist")
+    src = os.path.join(dist_dir, out_name)
+    dst = os.path.join(dist_dir, target_name)
     if os.path.isfile(src):
         os.replace(src, dst)
         print("  exe ->", dst)

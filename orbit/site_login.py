@@ -274,6 +274,15 @@ def _pending_key(base, user):
     return (_host_of(base), str(user or "").strip())
 
 
+def _pwd_sig(user, pwd):
+    """账号+密码的摘要（只用于判断「这次填的密码和发码时是否一样」）。
+
+    不能拿 RSA 密文比：PKCS#1 随机填充，同一个密码每次密文都不同。
+    """
+    return hashlib.md5((str(user or "") + str(pwd or "")).encode("utf-8")
+                       ).hexdigest()
+
+
 def _session_id(sess):
     """取 jar 里的 JSESSIONID（诊断用：一眼看出两次请求是不是同一个会话）。"""
     try:
@@ -285,7 +294,8 @@ def _session_id(sess):
     return ""
 
 
-def _remember_pending(base, user, sess, lt, execution, enc=None):
+def _remember_pending(base, user, sess, lt, execution, enc=None,
+                      pwd_sig=None):
     _PENDING[_pending_key(base, user)] = {
         "cookies": _jar_cookies(sess),
         # 直接存 session 对象，登录时原样复用。
@@ -298,6 +308,7 @@ def _remember_pending(base, user, sess, lt, execution, enc=None):
         # 发码时用的加密密码也留着：万一界面上密码框被清空/回显成空，
         # 登录还能用这组「刚刚已经过了服务端校验」的凭据，不至于白瞎一个码。
         "enc": enc or "",
+        "pwd_sig": pwd_sig or "",
         "referer": getattr(sess, "referer_url", None) or _login_url(base),
         "ts": time.time(),
     }
@@ -411,7 +422,21 @@ def send_sms(base, user, pwd, pub_b64=None):
         # 绝对不能再记 —— 那会拿一个「没发过码的空会话」覆盖掉上一次
         # 真正发码成功的那份，用户再点「登录」就永远「验证码有误」。
         # 验证码绑在这个 JSESSIONID 上，后面点「登录」必须原样复用。
-        _remember_pending(base, user, sess, lt, execution, enc=enc)
+        #
+        # 发码这一步会让 CAS 轮换登录流程令牌（lt/execution）：如果登录还拿发码
+        # 之前那对旧令牌，服务端第一次就判「验证码有误」并让这个码作废，用户
+        # 只能重新获取（实测：第一个码总无效、第二个才好）。所以在同一会话里
+        # 立刻重新 GET 一次登录页，把新令牌一起存进待登录会话，登录第一次
+        # 就用新令牌提交。
+        lt2, ex2 = lt, execution
+        try:
+            nlt, nex, nsess = fetch_login_page(base, sess)
+            if nlt:
+                lt2, ex2, sess = nlt, nex, nsess
+        except Exception:
+            pass
+        _remember_pending(base, user, sess, lt2, ex2, enc=enc,
+                          pwd_sig=_pwd_sig(user, pwd))
         return True, "短信验证码已发送（60 秒内别重复点）"
     if mark == "2":
         return False, "发送失败：同一账号无法连续发送验证码，等一分钟再点"
@@ -456,6 +481,7 @@ def login(base, user, pwd, vcode, pub_b64=None):
     enc = encrypt_password(user, pwd, pub_b64)
     enc_input = enc          # 界面上这次真正输入的密码（诊断用）
     enc_src = "当前输入"
+    pwd_sig = _pwd_sig(user, pwd)
     # 优先复用「获取验证码」那次的会话和 lt —— 验证码绑在它的 JSESSIONID 上。
     # 直接复用 session 对象本身，不拿 cookies 重建（重建会丢属性、可能发错票）。
     pend = _take_pending(base, user)
@@ -506,7 +532,10 @@ def login(base, user, pwd, vcode, pub_b64=None):
     # 所以先用发码那次的凭据补一枪：那是唯一能让这个码生效的密码，
     # 成功的话用户连短信都不用重发。
     pend_enc = (pend or {}).get("enc") or ""
-    if (not ok) and pend_enc and enc != pend_enc:
+    pend_sig = (pend or {}).get("pwd_sig") or ""
+    # 只有真填了不同的密码才用发码时那组密文凭据补一枪；RSA 每次密文都不同，
+    # 不能拿密文比较，否则每次都会白多提交一次。
+    if (not ok) and pend_enc and pend_sig and pwd_sig != pend_sig:
         ok2, msg2, final2 = _post_login(sess, url, lt_used, ex_used, referer,
                                         user, pend_enc, vcode)
         tried += 1
@@ -519,12 +548,13 @@ def login(base, user, pwd, vcode, pub_b64=None):
         # 失败也把会话放回去：验证码还绑在这个会话上，用户改正/再点一次
         # 「登录」（不重新发码）就能接着用，不用再等一分钟冷却。
         try:
-            _remember_pending(base, user, sess, lt_used, ex_used, enc=enc)
+            _remember_pending(base, user, sess, lt_used, ex_used, enc=enc,
+                              pwd_sig=pwd_sig)
         except Exception:
             pass
         # 把会话是否一致写进报错里：下次再出问题，日志本身就能定位。
         sid_after = _session_id(sess)
-        cred_same = (not pend or not pend.get("enc") or enc_input == pend["enc"])
+        cred_same = (not pend or not pend_sig or pwd_sig == pend_sig)
         diag = (f"提交 {tried} 次；会话"
                 f"{'一致' if sid_after == sid_before else '已变化'}"
                 f"（{(sid_before or '无')[:8]}→{(sid_after or '无')[:8]}）；"

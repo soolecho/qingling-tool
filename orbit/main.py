@@ -590,6 +590,21 @@ class MainWindow(QMainWindow):
         self.btn_export_all = QPushButton("导出全部…")
         self.btn_export_all.clicked.connect(self._on_export_all)
         row.addWidget(self.btn_export_all)
+        self.btn_export_filter = QPushButton("导出筛选结果…")
+        self.btn_export_filter.setToolTip("只导出左边当前筛选出来的设备")
+        self.btn_export_filter.setEnabled(False)
+        self.btn_export_filter.clicked.connect(self._on_export_filter)
+        row.addWidget(self.btn_export_filter)
+        self.btn_export_db = QPushButton("导出数据库…")
+        self.btn_export_db.setToolTip(
+            "把全部设备与流程导出成一个 .db 文件，可用「查询版」绿色软件打开查询")
+        self.btn_export_db.clicked.connect(self._on_export_db)
+        row.addWidget(self.btn_export_db)
+        self.btn_clear_all = QPushButton("清空全部记录…")
+        self.btn_clear_all.setToolTip(
+            "删除本地保存的全部设备与流程记录（不影响平台；设置和登录不动）")
+        self.btn_clear_all.clicked.connect(self._on_clear_all)
+        row.addWidget(self.btn_clear_all)
         lay.addLayout(row)
 
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -708,6 +723,17 @@ class MainWindow(QMainWindow):
         self.pb_batch.setMinimumWidth(180)
         row2.addWidget(self.pb_batch, 1)
         lay.addLayout(row2)
+
+        row2b = QHBoxLayout()
+        self.ck_skip = QCheckBox(
+            "跳过已抓过的串号（只抓没查过 / 上次失败的，可断点续跑）")
+        self.ck_skip.setChecked(bool(self.settings.get("skip_existing", True)))
+        self.ck_skip.setToolTip(
+            "勾选：本地已有记录的串号不再重抓，停止后重新开始只抓剩下的。\n"
+            "取消勾选：全部重新抓一遍（旧记录保留，新增的流程会补进去）。")
+        row2b.addWidget(self.ck_skip)
+        row2b.addStretch(1)
+        lay.addLayout(row2b)
 
         self.lbl_batch_stat = QLabel("导入表格后点「开始抓取」，会挨个查串号：先搜设备，"
                                      "再取它的完整流程记录，存进本地库。")
@@ -884,6 +910,10 @@ class MainWindow(QMainWindow):
                 f"筛选「{kw}」：{len(rows)} 台设备{more}")
         else:
             self.lbl_dev_count.setText(f"设备列表：{len(rows)} 台{more}")
+        try:
+            self.btn_export_filter.setEnabled(bool(kw) and len(rows) > 0)
+        except Exception:
+            pass
 
         target = orbit_api.norm_sn(select_sn) if select_sn else self._cur_sn
         pick = -1
@@ -1082,6 +1112,84 @@ class MainWindow(QMainWindow):
         if path:
             self._export(path, None)
 
+    def _on_export_filter(self):
+        kw = self.ed_query.text().strip()
+        if not kw:
+            QMessageBox.information(self, "导出筛选结果",
+                                    "先在搜索框里输入筛选词（如操作人、仓库、"
+                                    "关键字或串号片段），再导出筛选结果")
+            return
+        rows = self.store.list_devices(kw, limit=100000)
+        sns = [r["terminal_no"] for r in rows]
+        if not sns:
+            QMessageBox.information(self, "导出筛选结果",
+                                    f"筛选「{kw}」没有匹配到设备")
+            return
+        path = self._ask_save_path(self._default_export_name("筛选"))
+        if path:
+            self._log(f"导出筛选「{kw}」：{len(sns)} 台设备")
+            self._export(path, sns)
+
+    def _on_export_db(self):
+        s = self.store.stats()
+        if s["devices"] <= 0 and s["events"] <= 0:
+            QMessageBox.information(self, "导出数据库", "本地还没有记录可导出")
+            return
+        d = str(self.settings.get("last_export_dir") or "")
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出数据库文件（给查询版用）",
+            os.path.join(d, f"终端流程库-{ts}.db"),
+            "SQLite 数据库 (*.db)")
+        if not path:
+            return
+        if not path.lower().endswith(".db"):
+            path += ".db"
+        self.settings["last_export_dir"] = os.path.dirname(path)
+        app_paths.save_settings(self.settings)
+        try:
+            self.store.backup_to(path)
+        except Exception as e:
+            QMessageBox.warning(self, "导出失败", str(e))
+            return
+        self._log(f"✔ 已导出数据库：{path}（{s['devices']} 台设备、"
+                  f"{s['events']} 条流程）—— 用查询版「打开数据库」即可查询")
+
+    def _on_clear_all(self):
+        s = self.store.stats()
+        if s["devices"] <= 0 and s["events"] <= 0:
+            QMessageBox.information(self, "清空记录",
+                                    "本地库里已经没有设备/流程记录了")
+            return
+        ans = QMessageBox.warning(
+            self, "清空全部记录",
+            f"即将删除本地保存的全部 {s['devices']} 台设备、{s['events']} 条"
+            "流程记录，以及所有批次记录。\n\n"
+            "只清本机数据，不影响平台上的数据；删除后无法恢复"
+            "（需要的话可以重新抓取）。\n"
+            "站点地址、导出目录等设置和登录会话不会动。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        ans2 = QMessageBox.question(
+            self, "再次确认",
+            "真的清空全部记录吗？清空后本地库就空了，此操作不可恢复。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if ans2 != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.store.clear_all()
+        except Exception as e:
+            QMessageBox.warning(self, "清空失败", str(e))
+            return
+        self._cur_sn = ""
+        self.refresh_devices()
+        self._refresh_stats()
+        self._log(f"已清空本地全部记录（{s['devices']} 台设备、"
+                  f"{s['events']} 条流程）")
+
     def _on_export_cur(self):
         sn = self._cur_sn
         if not sn:
@@ -1175,6 +1283,7 @@ class MainWindow(QMainWindow):
         self.btn_import.setEnabled(not busy)
         self.sp_interval.setEnabled(not busy)
         self.sp_retry.setEnabled(not busy)
+        self.ck_skip.setEnabled(not busy)
 
     def _on_start_batch(self):
         if self._batch_worker is not None:
@@ -1187,30 +1296,51 @@ class MainWindow(QMainWindow):
         if not base:
             QMessageBox.warning(self, "批量抓取", "先填右上角的站点地址")
             return
+        skip_existing = self.ck_skip.isChecked()
+        self.settings["skip_existing"] = skip_existing
+        todo = list(sns)
+        skipped = 0
+        if skip_existing:
+            try:
+                have = self.store.existing_sns(sns)
+            except Exception:
+                have = set()
+            todo = [x for x in sns if orbit_api.norm_sn(x) not in have]
+            skipped = len(sns) - len(todo)
+        if not todo:
+            QMessageBox.information(
+                self, "批量抓取",
+                f"这 {len(sns)} 个串号本地都已经有记录了，没有需要抓的。\n"
+                "如果想全部重新抓一遍更新数据，取消勾选"
+                "「跳过已抓过的串号」再点开始。")
+            return
         run_id = None
         try:
             run_id = self.store.start_run("导入表格：" + (self._batch_source or ""))
         except Exception:
             pass
         self._batch_state = {
-            "all": sns, "done": set(), "ok": 0, "nf": 0, "fail": 0,
+            "all": todo, "done": set(), "ok": 0, "nf": 0, "fail": 0,
             "new_events": 0, "failed": [], "t0": time.time(),
-            "total": len(sns), "run_id": run_id,
+            "total": len(todo), "run_id": run_id, "skipped": skipped,
         }
         self._batch_ok_log = 0
         self._batch_failed = []
         self._batch_login_msg = ""
         self.pb_batch.setValue(0)
         self.lbl_batch_result.setText("")
-        self.lbl_batch_stat.setText(f"共 {len(sns)} 个串号，开始抓取…")
+        skip_note = f"（跳过已抓过 {skipped} 个）" if skipped else ""
+        self.lbl_batch_stat.setText(
+            f"共 {len(sns)} 个串号{skip_note}，本次抓 {len(todo)} 个，开始抓取…")
         interval = float(self.sp_interval.value())
         self.settings["interval"] = interval
         self.settings["retries"] = int(self.sp_retry.value())
         app_paths.save_settings(self.settings)
-        self._log(f"开始批量抓取：{len(sns)} 个串号 ｜ 站点 {base} ｜ "
+        self._log(f"开始批量抓取：表格共 {len(sns)} 个串号{skip_note}，"
+                  f"本次抓 {len(todo)} 个 ｜ 站点 {base} ｜ "
                   f"间隔 {interval:.2f} 秒 ｜ 重试 {int(self.sp_retry.value())} 次")
         self._set_batch_busy(True)
-        self._start_batch_worker(sns, force_cookie=False)
+        self._start_batch_worker(todo, force_cookie=False)
 
     def _start_batch_worker(self, sns, force_cookie=False):
         base = self._site_base()
@@ -1299,8 +1429,10 @@ class MainWindow(QMainWindow):
                     self.store.add_run_item(st["run_id"], sn, "fail", msg)
             except Exception:
                 pass
-        summary = (f"批次结束（{note}）：成功 {st['ok']}、未找到 {st['nf']}、"
-                   f"失败 {st['fail']}，新增流程 {st['new_events']} 条，"
+        skip_txt = (f"，跳过已抓过 {st['skipped']} 个"
+                    if st.get("skipped") else "")
+        summary = (f"批次结束（{note}）{skip_txt}：成功 {st['ok']}、未找到 "
+                   f"{st['nf']}、失败 {st['fail']}，新增流程 {st['new_events']} 条，"
                    f"耗时 {elapsed:.1f} 秒")
         self._log(summary)
         self.lbl_batch_result.setText(summary)

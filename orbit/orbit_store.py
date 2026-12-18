@@ -132,8 +132,13 @@ def _dev_fields(dev):
 
 
 class OrbitStore:
-    def __init__(self, path):
+    def __init__(self, path, readonly=False):
         self.path = str(path)
+        self.readonly = bool(readonly)
+        if self.readonly:
+            if not os.path.isfile(self.path):
+                raise FileNotFoundError(self.path)
+            return
         d = os.path.dirname(os.path.abspath(self.path))
         if d and not os.path.isdir(d):
             os.makedirs(d, exist_ok=True)
@@ -145,7 +150,13 @@ class OrbitStore:
                 pass
 
     def _con(self):
-        con = sqlite3.connect(self.path, timeout=30)
+        if self.readonly:
+            uri = "file:" + self.path.replace("\\", "/") + "?mode=ro"
+            if not uri.startswith("file:/"):
+                uri = "file:/" + uri[5:]
+            con = sqlite3.connect(uri, uri=True, timeout=30)
+        else:
+            con = sqlite3.connect(self.path, timeout=30)
         con.row_factory = sqlite3.Row
         return con
 
@@ -240,6 +251,50 @@ class OrbitStore:
             con.execute("DELETE FROM orbit_events WHERE terminal_no=?", (sn,))
             con.execute("DELETE FROM devices WHERE terminal_no=?", (sn,))
 
+    def existing_sns(self, sns):
+        """传入一批串号，返回其中「本地已有设备记录」的串号集合。
+
+        批量抓取的「跳过已抓过的」用：有 records 的就不再重抓；
+        上次没查到/失败的没有记录，下次还会再试。"""
+        want = []
+        for x in sns or []:
+            s = orbit_api.norm_sn(x)
+            if s and s not in want:
+                want.append(s)
+        got = set()
+        if not want:
+            return got
+        with self._con() as con:
+            for i in range(0, len(want), 500):
+                chunk = want[i:i + 500]
+                q = ",".join("?" * len(chunk))
+                for r in con.execute(
+                        f"SELECT terminal_no FROM devices WHERE terminal_no "
+                        f"IN ({q})", chunk):
+                    got.add(r[0])
+        return got
+
+    def clear_all(self):
+        """清空本机保存的全部设备、流程记录和批次记录（设置与登录不动）。"""
+        with self._con() as con:
+            con.execute("DELETE FROM orbit_events")
+            con.execute("DELETE FROM devices")
+            con.execute("DELETE FROM run_items")
+            con.execute("DELETE FROM runs")
+            try:
+                con.execute("DELETE FROM sqlite_sequence")
+            except Exception:
+                pass
+        try:
+            con2 = sqlite3.connect(self.path, timeout=30)
+            try:
+                con2.execute("VACUUM")
+            finally:
+                con2.close()
+        except Exception:
+            pass
+        return True
+
     # ---------------------------------------------------------- 查询
 
     def stats(self):
@@ -266,6 +321,35 @@ class OrbitStore:
                 "ORDER BY ope_at DESC, CAST(event_id AS INTEGER) DESC, "
                 "event_key DESC", (sn,)).fetchall()
         return [dict(x) for x in rows]
+
+    def backup_to(self, dest):
+        """把当前库完整导出成一个独立的 .db 快照（给「查询版」导入用）。
+
+        用 SQLite 在线备份 API：程序正在跑、有 WAL 没落盘也能拿到一致快照；
+        导出文件改成单文件模式（journal_mode=DELETE），拷到别的电脑直接只读打开。
+        """
+        dest = os.path.abspath(str(dest))
+        src = os.path.abspath(self.path)
+        if dest == src:
+            raise ValueError("导出路径不能和当前数据库是同一个文件")
+        d = os.path.dirname(dest)
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        if os.path.exists(dest):
+            os.remove(dest)
+        scon = self._con()
+        dcon = sqlite3.connect(dest)
+        try:
+            scon.backup(dcon)
+            try:
+                dcon.execute("PRAGMA journal_mode=DELETE")
+            except Exception:
+                pass
+            dcon.commit()
+        finally:
+            dcon.close()
+            scon.close()
+        return dest
 
     def list_devices(self, keyword="", limit=1000):
         """设备列表。keyword 同时匹配设备字段和它的流程内容/操作人/节点。"""
@@ -366,8 +450,43 @@ EVENT_COLS = [
 ]
 
 
+SUMMARY_COLS = [
+    ("terminal_no", "串号", 20),
+    ("dev_code", "设备类型", 14),
+    ("status_usable", "设备状态", 12),
+    ("godown_code", "所在仓库", 26),
+    ("staff_id", "责任人", 16),
+    ("event_count", "流程条数", 10),
+    ("last_event_at", "最后流程时间", 20),
+    ("flow_text", "完整流程（最新在前）", 110),
+]
+
+
+def flow_text_of(evs):
+    """把一台设备的流程压成多行文本：时间 [节点] 操作人 内容（最新在前）。"""
+    lines = []
+    for e in evs or []:
+        t = e.get("ope_at") or e.get("ope_time") or ""
+        node = e.get("node") or ""
+        op = e.get("operator") or ""
+        content = e.get("content") or ""
+        parts = [t]
+        if node:
+            parts.append(f"[{node}]")
+        if op:
+            parts.append(op)
+        head = "  ".join(p for p in parts if p)
+        lines.append((head + "  " + content).strip())
+    return "\n".join(lines)
+
+
 def export_excel(store, path, sns=None, log=None):
-    """把设备 + 流程导出成一个 xlsx：sheet1 设备清单，sheet2 流程明细。"""
+    """把设备 + 流程导出成一个 xlsx。
+
+    sheet1 设备清单：一台设备一行（总览）
+    sheet2 流程汇总：一台设备一行，完整流程合并成多行文本（逐台看很方便）
+    sheet3 流程明细：一条流程一行（逐条筛选/统计）
+    """
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -377,14 +496,17 @@ def export_excel(store, path, sns=None, log=None):
         sns = [d["terminal_no"] for d in devices]
     sns = [orbit_api.norm_sn(x) for x in sns if orbit_api.norm_sn(x)]
     devs = []
+    ev_cache = {}
     for sn in sns:
         d = store.get_device(sn)
         if not d:
             continue
-        d["event_count"] = len(store.get_events(sn))
         evs = store.get_events(sn)
+        ev_cache[sn] = evs
+        d["event_count"] = len(evs)
         d["last_event_at"] = max((e.get("ope_at") or "" for e in evs),
                                  default="")
+        d["flow_text"] = flow_text_of(evs)
         d["_dev_code"] = d.get("dev_code") or ""
         devs.append(d)
 
@@ -392,7 +514,7 @@ def export_excel(store, path, sns=None, log=None):
     head_font = Font(bold=True, color="FFFFFF")
     head_fill = PatternFill("solid", fgColor="305496")
 
-    def sheet(title, cols, rows):
+    def sheet(title, cols, rows, wrap_keys=()):
         ws = wb.create_sheet(title)
         for j, (_, name, width) in enumerate(cols, 1):
             c = ws.cell(row=1, column=j, value=name)
@@ -401,21 +523,33 @@ def export_excel(store, path, sns=None, log=None):
             c.alignment = Alignment(vertical="center")
             ws.column_dimensions[get_column_letter(j)].width = width
         for i, row in enumerate(rows, 2):
+            max_lines = 1
+            wrapped = False
             for j, (key, _, _) in enumerate(cols, 1):
                 v = row.get(key)
-                cell = ws.cell(row=i, column=j,
-                               value="" if v is None else str(v))
-                cell.alignment = Alignment(vertical="top", wrap_text=False)
+                text = "" if v is None else str(v)
+                cell = ws.cell(row=i, column=j, value=text)
+                if key in wrap_keys:
+                    wrapped = True
+                    cell.alignment = Alignment(vertical="top", wrap_text=True)
+                    max_lines = max(max_lines, text.count("\n") + 1)
+                else:
+                    cell.alignment = Alignment(vertical="top", wrap_text=False)
+            if wrapped:
+                ws.row_dimensions[i].height = min(409, 14.5 * max_lines)
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = (f"A1:{get_column_letter(len(cols))}"
                               f"{max(1, len(rows) + 1)}")
         return ws
 
     ws1 = sheet("设备清单", DEVICE_COLS, devs)
+    sheet("流程汇总", SUMMARY_COLS, devs, wrap_keys=("flow_text",))
     ev_rows = []
     for sn in sns:
+        if sn not in ev_cache:
+            continue
         d = store.get_device(sn) or {}
-        for e in store.get_events(sn):
+        for e in ev_cache[sn]:
             r = dict(e)
             r["dev_code"] = d.get("dev_code") or ""
             ev_rows.append(r)

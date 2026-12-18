@@ -36,6 +36,8 @@ orbit/orbit.db
 orbit/orbit.db-*
 orbit/orbit_settings.json
 orbit/dist/
+orbit/dist_viewer/
+orbit/viewer_settings.json
 orbit/installer/output/
 orbit/build/
 orbit/*.build/

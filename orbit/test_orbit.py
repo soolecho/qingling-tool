@@ -330,12 +330,28 @@ def test_store():
               str(r))
         from openpyxl import load_workbook
         wb = load_workbook(out)
-        check("导出两个 sheet", wb.sheetnames == ["设备清单", "流程明细"],
+        check("导出三个 sheet（清单/汇总/明细）",
+              wb.sheetnames == ["设备清单", "流程汇总", "流程明细"],
               str(wb.sheetnames))
-        ws1, ws2 = wb["设备清单"], wb["流程明细"]
+        ws1, wsm, ws2 = (wb["设备清单"], wb["流程汇总"], wb["流程明细"])
         check("设备清单 1 行 + 表头", ws1.max_row == 2)
         check("设备清单首列是串号", ws1.cell(2, 1).value == "FHTTC28CB8B9")
         check("流程明细 7 行 + 表头", ws2.max_row == 8, str(ws2.max_row))
+        check("流程汇总 1 台设备 1 行 + 表头", wsm.max_row == 2,
+              str(wsm.max_row))
+        check("流程汇总首列是串号", wsm.cell(2, 1).value == "FHTTC28CB8B9")
+        ft = wsm.cell(2, 8).value or ""
+        check("流程汇总把 7 条流程合成多行文本", ft.count("\n") == 6,
+              str(ft.count("\n")))
+        check("汇总文本最新在前、带节点/操作人/内容",
+              ft.split("\n")[0].startswith("2026-12-01 10:00:00")
+              and "[在用]" in ft.split("\n")[1]
+              and "装维FTTR装机归档" in ft, ft[:120])
+        check("汇总文本单元格自动换行",
+              wsm.cell(2, 8).alignment.wrap_text is True)
+        check("汇总行调高了行高",
+              (wsm.row_dimensions[2].height or 0) > 20,
+              str(wsm.row_dimensions[2].height))
         wb.close()
 
         # 任务记录
@@ -348,7 +364,112 @@ def test_store():
         st.delete_device("FHTTC28CB8B9")
         s = st.stats()
         check("删除设备连带流程", s["devices"] == 0 and s["events"] == 0)
+
+        # 跳过已抓过（断点续跑用）
+        st.save_result(RES_OK)
+        st.save_result(dict(RES_OK, sn="AAA111222333",
+                            device=dict(DEVICE, terminalNo="AAA111222333")))
+        have = st.existing_sns(["FHTTC28CB8B9", "aaa111222333",
+                                "NOTEXIST999"])
+        check("existing_sns 只认已有记录的（大小写/去空格归一）",
+              have == {"FHTTC28CB8B9", "AAA111222333"}, str(have))
+        check("existing_sns 空输入不炸", st.existing_sns([]) == set())
+
+        # 清空全部记录
+        rid2 = st.start_run("清空前")
+        st.add_run_item(rid2, "FHTTC28CB8B9", "ok", "")
+        st.clear_all()
+        s = st.stats()
+        check("clear_all 清掉设备与流程", s["devices"] == 0
+              and s["events"] == 0, str(s))
+        with st._con() as con:
+            nr = con.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+            ni = con.execute("SELECT COUNT(*) FROM run_items").fetchone()[0]
+        check("clear_all 也清掉批次记录", nr == 0 and ni == 0,
+              f"runs={nr} items={ni}")
+        n5, t5 = st.save_result(RES_OK)
+        check("清空后还能正常写入", n5 == 6 and t5 == 6, f"{n5},{t5}")
+
+        # 导出数据库快照 + 只读打开（查询版用）
+        snap = os.path.join(tmp, "导出快照.db")
+        st.save_result(dict(RES_OK, sn="AAA111222333",
+                            device=dict(DEVICE, terminalNo="AAA111222333")))
+        st.backup_to(snap)
+        check("导出快照文件存在", os.path.isfile(snap))
+        ro = orbit_store.OrbitStore(snap, readonly=True)
+        s2 = ro.stats()
+        check("只读打开快照：设备/流程齐全",
+              s2["devices"] == 2 and s2["events"] == 12, str(s2))
+        check("只读打开可查询/取流程",
+              len(ro.list_devices("AAA111")) == 1
+              and len(ro.get_events("FHTTC28CB8B9")) == 6)
+        try:
+            st.backup_to(db)
+            check("导出到原库路径应报错", False)
+        except ValueError:
+            check("导出到原库路径应报错", True)
+        ro2 = orbit_store.OrbitStore(snap, readonly=True)
+        check("快照是单文件模式（不依赖 -wal）",
+              not os.path.exists(snap + "-wal")
+              or os.path.getsize(snap + "-wal") == 0)
+        del ro, ro2
     finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_viewer_ui():
+    print("2b) 查询版（绿色纯查询）界面")
+    tmp = tempfile.mkdtemp()
+    import app_paths as ap
+    old_find = ap.find_main_app_dir
+    ap.find_main_app_dir = lambda *a, **k: ""
+    app = None
+    win = None
+    try:
+        import viewer
+        old_base = viewer._base_dir
+        viewer._base_dir = lambda: tmp
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication(sys.argv)
+        # 造一个快照库
+        src_db = os.path.join(tmp, "src.db")
+        st = orbit_store.OrbitStore(src_db)
+        st.save_result(RES_OK)
+        snap = os.path.join(tmp, "终端流程库.db")
+        st.backup_to(snap)
+        win = viewer.ViewerWindow()
+        check("查询版标题带查询版", "查询版" in win.windowTitle())
+        check("未打开库时导出按钮不可点",
+              not win.btn_export_all.isEnabled())
+        ok = win.open_db(snap)
+        check("查询版能打开导出的数据库", ok is True)
+        check("打开后显示 1 台设备", win.tbl_dev.rowCount() == 1)
+        check("打开后流程表 6 行", win.tbl_flow.rowCount() == 6,
+              str(win.tbl_flow.rowCount()))
+        check("设备信息含仓库", "红岛" in win.lbl_dev.text())
+        win.ed_query.setText("dw3_zc_chenglu")
+        win.refresh_devices()
+        check("按操作人筛选 1 台", win.tbl_dev.rowCount() == 1)
+        check("筛选后导出筛选按钮可点", win.btn_export_filter.isEnabled())
+        win.ed_query.setText("不存在的关键字")
+        win.refresh_devices()
+        check("搜不到 0 行", win.tbl_dev.rowCount() == 0)
+        win.ed_query.setText("")
+        win.refresh_devices()
+        out = os.path.join(tmp, "查询版导出.xlsx")
+        r = orbit_store.export_excel(win.store, out, None)
+        check("查询版导出 Excel 三个 sheet",
+              r["devices"] == 1 and r["events"] == 6, str(r))
+        from openpyxl import load_workbook
+        wb = load_workbook(out)
+        check("导出含流程汇总 sheet",
+              wb.sheetnames == ["设备清单", "流程汇总", "流程明细"])
+        wb.close()
+        viewer._base_dir = old_base
+    finally:
+        if win is not None:
+            win.close()
+        ap.find_main_app_dir = old_find
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -538,6 +659,36 @@ def test_ui():
         r = orbit_store.export_excel(win.store, os.path.join(tmp, "单个.xlsx"),
                                      ["FHTTC28CB8B9"])
         check("单设备导出", r["devices"] == 1 and r["events"] == 6, str(r))
+
+        # 筛选导出按钮：无筛选时不可点，有筛选且命中时可点
+        win.ed_query.setText("")
+        win.refresh_devices()
+        check("无筛选时「导出筛选结果」不可点",
+              not win.btn_export_filter.isEnabled())
+        win.ed_query.setText("dw3_zc_chenglu")
+        win.refresh_devices()
+        check("有筛选命中时「导出筛选结果」可点",
+              win.btn_export_filter.isEnabled())
+        win.ed_query.setText("")
+        win.refresh_devices()
+
+        # 清空全部记录按钮存在 + store 清空后界面刷新
+        check("查询页有「清空全部记录」按钮",
+              hasattr(win, "btn_clear_all")
+              and "清空" in win.btn_clear_all.text())
+        win.store.clear_all()
+        win.refresh_devices()
+        win._refresh_stats()
+        check("清空后设备列表 0 行、详情清空",
+              win.tbl_dev.rowCount() == 0
+              and "FHTTC28CB8B9" not in win.lbl_dev.text())
+        win.store.save_result(RES_OK)
+        win.refresh_devices()
+        check("清空后可重新写入并显示", win.tbl_dev.rowCount() == 1)
+
+        # 批量页：默认勾选「跳过已抓过的」
+        check("批量页默认勾选跳过已抓过", hasattr(win, "ck_skip")
+              and win.ck_skip.isChecked())
 
         # 站点登录状态 label：没有登录记录 → 显示未登录
         win.cmb_site.setCurrentText("http://127.0.0.1:1")
@@ -743,6 +894,7 @@ def main():
     try:
         test_api(base)
         test_store()
+        test_viewer_ui()
         test_import()
         test_session_share()
         test_ui()

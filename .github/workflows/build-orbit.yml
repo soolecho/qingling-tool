@@ -83,6 +83,26 @@ jobs:
             "$($_.Name)  $([math]::Round($_.Length/1MB,1)) MB"
           }
 
+      - name: Build viewer (Nuitka, green portable)
+        shell: pwsh
+        run: |
+          Push-Location orbit
+          python build_exe.py --viewer
+          if ($LASTEXITCODE -ne 0) { throw "viewer build failed: $LASTEXITCODE" }
+          Pop-Location
+          $d = Get-ChildItem "orbit\dist_viewer" -Directory | Where-Object { $_.Name -like "*.dist" } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $d) { throw "no viewer dist dir" }
+          $exe = Get-ChildItem $d.FullName -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "no viewer exe" }
+          "viewer exe: $($exe.Name)  $([math]::Round($exe.Length/1MB,1)) MB"
+          $exe.VersionInfo | Format-List FileVersion, ProductVersion, ProductName, FileDescription, LegalCopyright
+          $iss = Get-Content "orbit\installer\orbit.iss" -Encoding UTF8 | Select-String 'MyAppVersion'
+          $ver = [regex]::Match($iss.Line, '"([^"]+)"').Groups[1].Value
+          $zip = "orbit\installer\output\terminal-orbit-viewer-$ver-green.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path "$($d.FullName)\*" -DestinationPath $zip -CompressionLevel Optimal
+          "green zip: $zip  $([math]::Round((Get-Item $zip).Length/1MB,1)) MB"
+
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
@@ -90,6 +110,7 @@ jobs:
           if-no-files-found: error
           path: |
             orbit/installer/output/*.exe
+            orbit/installer/output/*.zip
             orbit/dist/main.dist/*.txt
 
       - name: Attach installer to Release (供国内镜像加速)
@@ -98,7 +119,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "orbit-ci-${{ github.run_number }}"
-          $files = (Get-ChildItem "orbit\installer\output\*.exe").FullName
+          $files = (Get-ChildItem "orbit\installer\output\*.exe","orbit\installer\output\*.zip").FullName
           if (-not $files) { throw "no installer to attach" }
-          gh release create $tag $files --title "终端流程查询 CI build $tag" --notes "自动构建，commit ${{ github.sha }}" --prerelease --latest=false
+          gh release create $tag $files --title "终端流程查询 CI build $tag" --notes "完整版安装包 + 查询版绿色包，自动构建，commit ${{ github.sha }}" --prerelease --latest=false
           "release: https://github.com/soolecho/qingling-tool/releases/tag/$tag"
