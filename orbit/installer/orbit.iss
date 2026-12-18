@@ -13,7 +13,7 @@
 ; ============================================================================
 
 #define MyAppName "终端流程查询 by春风予Lu"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.0.2"
 #define MyAppPublisher "综调支撑"
 #define MyAppExeName "终端流程查询.exe"
 #define MyAppId "{{B7C2E4A1-9F3D-4C56-8E71-2A5D9C0F3B84}"

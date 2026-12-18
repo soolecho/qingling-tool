@@ -26,7 +26,7 @@ TARGET_NAME = app_paths.APP_FILENAME  # 终端流程查询.exe
 
 # 绿色查询版（viewer.py）：不装、不联网、不写库，只读打开导出的 .db
 VIEWER_OUT_NAME = "orbit-viewer.exe"
-VIEWER_TARGET_NAME = "终端流程查询-查询版.exe"
+VIEWER_TARGET_NAME = "终端流程查询-查询版 by春风予Lu.exe"
 VIEWER_PRODUCT_NAME = "终端流程查询·查询版 by春风予Lu"
 
 

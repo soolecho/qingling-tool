@@ -478,6 +478,8 @@ class ViewerWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    app.setApplicationName(APP_TITLE)
+    app.setWindowIcon(app_icon())
     app.setStyle("Fusion")
     app.setFont(QFont("Microsoft YaHei UI", 9))
     win = ViewerWindow()
