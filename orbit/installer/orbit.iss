@@ -69,5 +69,5 @@ Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Fla
 
 [UninstallDelete]
 ; 只清垃圾，不动 orbit.db（用户的流程记录）和 orbit_settings.json
-Type: filesanddirs; Name: "{app}\__pycache__"
+Type: filesandordirs; Name: "{app}\__pycache__"
 Type: files; Name: "{app}\环境自检.txt"
